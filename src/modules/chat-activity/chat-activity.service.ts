@@ -185,100 +185,177 @@ export class ChatActivityService {
 
             winstonLog.info(`Calling ChatBot API for incoming message [${msg.messageId}], session [${botPayload.session_id}]`);
             let botResponse: any = null;
-            // try {
-            //     botResponse = await this.callBotApi(botPayload);
-            // } catch (botErr: any) {
-            //     winstonLog.error(`Error calling ChatBot API: ${botErr?.message || botErr}`);
-            // }
+            try {
+                botResponse = await this.callBotApi(botPayload);
+            } catch (botErr: any) {
+                winstonLog.error(`Error calling ChatBot API: ${botErr?.message || botErr}`);
+            }
 
-            // // Extract the 'answer' text returned by chatbot
-            // const botAnswer = botResponse?.answer || botResponse?.data?.answer || (typeof botResponse === 'string' ? botResponse : null);
+            // Extract the 'answer' text returned by chatbot
+            const botAnswer = botResponse?.answer || botResponse?.data?.answer || (typeof botResponse === 'string' ? botResponse : null);
 
             // -------------------------------------------------------------------------
             // STEP 7: Handle human support handoff or dispatch outbound WhatsApp reply
             // -------------------------------------------------------------------------
             let sentWhatsAppMessage: any = null;
-            // const isHumanRequired = Boolean(
-            //     botResponse?.human_support === true ||
-            //     botResponse?.data?.human_support === true
-            // );
+            const isHumanRequired = Boolean(
+                botResponse?.human_support === true ||
+                botResponse?.data?.human_support === true
+            );
 
-            const isHumanRequired = true;
+            // const isHumanRequired = true;
 
             if (isHumanRequired) {
                 // Human support requested: Remain completely silent on WhatsApp,
                 // set chat activity status to HUMAN_ACTIVE (3), and email agents.
                 winstonLog.info(`Human support requested for session [${chatActivity.Activity_Id || newActivityId}]. Suppressing WhatsApp reply.`);
-                chatActivity.Status = ChatActivityStatus.HUMAN_ACTIVE;
-                chatActivity.Human_Takeover_At = new Date();
-                await chatActivity.save();
+                await this.escalateToHumanAgents({
+                    chatActivity,
+                    customerName: customer.Name,
+                    customerPhone,
+                    activityId: chatActivity.Activity_Id || newActivityId,
+                    customerMessage: msg.body,
+                });
+            } else if (botAnswer) {
+                const MAX_RETRIES = 3;
+                let sendSuccess = false;
+                let lastSendError: any = null;
 
-                try {
-                    const agents = await this.userRepository.findAll({
-                        where: {
-                            User_Type: {
-                                [Op.in]: ['agent', 'Agent', 'AGENT'],
-                            },
-                            Email: {
-                                [Op.ne]: null,
-                            },
-                        },
-                        attributes: ['Id', 'Name', 'Email'],
-                    });
-
-                    const agentEmails = agents
-                        .map((a) => a.Email?.trim())
-                        .filter((email): email is string => Boolean(email && email.length > 0));
-
-                    if (agentEmails.length > 0) {
-                        await this.emailSendService.sendAgentHandoffAlert({
-                            recipients: agentEmails,
-                            customer: {
-                                name: customer.Name,
-                                phone: customerPhone,
-                            },
-                            activityId: chatActivity.Activity_Id || newActivityId,
-                            customerMessage: msg.body,
-                            requestedAt: new Date(),
+                for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+                    try {
+                        winstonLog.info(`Sending bot answer via WhatsApp to ${customerPhone} (attempt ${attempt}/${MAX_RETRIES}): ${botAnswer}`);
+                        sentWhatsAppMessage = await this.sendWhatsAppTextMessage({
+                            whatsapp_number: customerPhone,
+                            text: botAnswer,
+                            chat_activity_id: chatActivity.Activity_Id || newActivityId,
+                        }, {
+                            user_type: 'bot',
+                            id: 'bot',
+                            user_id: 'bot',
+                            skipSaveChat: true,
                         });
-                    } else {
-                        winstonLog.warn(`No agents with valid email addresses found to receive handoff alert for activity [${chatActivity.Activity_Id || newActivityId}]`);
+                        sendSuccess = true;
+                        break;
+                    } catch (sendErr: any) {
+                        lastSendError = sendErr;
+                        winstonLog.error(`Attempt ${attempt}/${MAX_RETRIES} to send WhatsApp message to ${customerPhone} failed: ${sendErr?.message || sendErr}`);
+                        if (attempt < MAX_RETRIES) {
+                            // Backoff before retry
+                            await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+                        }
                     }
-                } catch (emailErr: any) {
-                    winstonLog.error(`Error notifying agents of human handoff for activity [${chatActivity.Activity_Id || newActivityId}]: ${emailErr?.message || emailErr}`);
                 }
-            }
-            // else if (botAnswer) {
-            //     try {
-            //         winstonLog.info(`Sending bot answer via WhatsApp to ${customerPhone}: ${botAnswer}`);
-            //         sentWhatsAppMessage = await this.sendWhatsAppTextMessage({
-            //             whatsapp_number: customerPhone,
-            //             text: botAnswer,
-            //             chat_activity_id: chatActivity.Activity_Id || newActivityId,
-            //         }, {
-            //             user_type: 'bot',
-            //             id: 'bot',
-            //             user_id: 'bot',
-            //         });
-            //     } catch (sendErr: any) {
-            //         winstonLog.error(`Error sending bot answer to WhatsApp recipient ${customerPhone}: ${sendErr?.message || sendErr}`);
-            //     }
-            // } 
-            else {
+
+                // If all retry attempts failed, escalate to human support and email agents to respond manually
+                if (!sendSuccess) {
+                    winstonLog.warn(`WhatsApp delivery to ${customerPhone} failed after ${MAX_RETRIES} attempts. Escalating to human agents.`);
+                    await this.escalateToHumanAgents({
+                        chatActivity,
+                        customerName: customer.Name,
+                        customerPhone,
+                        activityId: chatActivity.Activity_Id || newActivityId,
+                        customerMessage: msg.body,
+                        alertReason: `WhatsApp outbound message failed after ${MAX_RETRIES} retry attempts (Last Error: ${lastSendError?.message || lastSendError}). Please respond to the customer manually.`,
+                    });
+                }
+            } else {
                 winstonLog.warn(`ChatBot API did not return an answer for session [${botPayload.session_id}]`);
             }
 
             // -------------------------------------------------------------------------
-            // STEP 8: Assemble and return message processing result
+            // STEP 8: Record bot answer into the Chats repository (after WhatsApp message send)
+            // -------------------------------------------------------------------------
+            let botChat: any = null;
+            if (botAnswer) {
+                const botMessageId = sentWhatsAppMessage?.data?.messageId || randomUUID();
+                const botChatEntry = {
+                    Id: randomUUID(),
+                    Activity_Id: chatActivity.Activity_Id || newActivityId,
+                    From: toStr || process.env.WHATSAPP_PHONE_NUMBER_ID || 'bot',
+                    To: customerPhone,
+                    Timestamp: new Date(),
+                    Type: 'text',
+                    Content: botAnswer,
+                    Message_Id: botMessageId,
+                };
+
+                botChat = await this.chatRepository.create(botChatEntry);
+                winstonLog.info(`Saved bot answer chat entry [${botChatEntry.Id}] for session [${botPayload.session_id}]`);
+            } 
+
+            // -------------------------------------------------------------------------
+            // STEP 9: Assemble and return message processing result
             // -------------------------------------------------------------------------
             return {
                 incomingChat: chat,
+                botChat,
                 botResponse,
                 sentWhatsAppMessage,
             };
         } catch (error) {
             winstonLog.error(`error in processing message : ${error?.message || error}`);
             throw new BadRequestException(error);
+        }
+    }
+
+    /**
+     * Escalates a chat activity to human agents:
+     * 1. Updates status to HUMAN_ACTIVE (3).
+     * 2. Sets Human_Takeover_At timestamp.
+     * 3. Finds all active agents with email addresses.
+     * 4. Dispatches email notification via EmailSendService.
+     */
+    private async escalateToHumanAgents(params: {
+        chatActivity: ChatActivityModel;
+        customerName?: string;
+        customerPhone: string;
+        activityId: string;
+        customerMessage: string;
+        alertReason?: string;
+    }): Promise<void> {
+        const { chatActivity, customerName, customerPhone, activityId, customerMessage, alertReason } = params;
+
+        chatActivity.Status = ChatActivityStatus.HUMAN_ACTIVE;
+        chatActivity.Human_Takeover_At = new Date();
+        await chatActivity.save();
+
+        try {
+            const agents = await this.userRepository.findAll({
+                where: {
+                    User_Type: {
+                        [Op.in]: ['agent', 'Agent', 'AGENT'],
+                    },
+                    Email: {
+                        [Op.ne]: null,
+                    },
+                },
+                attributes: ['Id', 'Name', 'Email'],
+            });
+
+            const agentEmails = agents
+                .map((a) => a.Email?.trim())
+                .filter((email): email is string => Boolean(email && email.length > 0));
+
+            if (agentEmails.length > 0) {
+                const fullMessage = alertReason
+                    ? `${customerMessage}\n\n[Alert: ${alertReason}]`
+                    : customerMessage;
+
+                await this.emailSendService.sendAgentHandoffAlert({
+                    recipients: agentEmails,
+                    customer: {
+                        name: customerName,
+                        phone: customerPhone,
+                    },
+                    activityId,
+                    customerMessage: fullMessage,
+                    requestedAt: new Date(),
+                });
+            } else {
+                winstonLog.warn(`No agents with valid email addresses found to receive handoff alert for activity [${activityId}]`);
+            }
+        } catch (emailErr: any) {
+            winstonLog.error(`Error notifying agents for activity [${activityId}]: ${emailErr?.message || emailErr}`);
         }
     }
 
@@ -776,91 +853,95 @@ export class ChatActivityService {
         const url = process.env.WHATSAPP_API_URL || `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`;
 
         // -------------------------------------------------------------------------
-        // STEP 6: Dispatch message to Meta WhatsApp Cloud API (currently bypassed)
+        // STEP 6: Dispatch message to Meta WhatsApp Cloud API
         // -------------------------------------------------------------------------
-        // const requestBody = {
-        //     messaging_product: 'whatsapp',
-        //     recipient_type: 'individual',
-        //     to: whatsAppId,
-        //     type: 'text',
-        //     text: {
-        //         preview_url: false,
-        //         body: textBody,
-        //     },
-        // };
+        let metaResponse: any;
+        if (accessToken) {
+            const requestBody = {
+                messaging_product: 'whatsapp',
+                recipient_type: 'individual',
+                to: whatsAppId,
+                type: 'text',
+                text: {
+                    preview_url: false,
+                    body: textBody,
+                },
+            };
 
-        // winstonLog.info(`Sending WhatsApp text message to ${whatsAppId} (user: ${recipient.Id}) via ${url}`);
+            winstonLog.info(`Sending WhatsApp text message to ${whatsAppId} (user: ${recipient.Id}) via ${url}`);
 
-        // let metaResponse: any;
-        // try {
-        //     const apiRes = await axios.post(url, requestBody, {
-        //         headers: {
-        //             'Content-Type': 'application/json',
-        //             Authorization: `Bearer ${accessToken}`,
-        //         },
-        //     });
-        //     metaResponse = apiRes.data;
-        // } catch (error: any) {
-        //     const errorDetails = error.response?.data || error.message;
-        //     winstonLog.error(`Error sending WhatsApp message: ${JSON.stringify(errorDetails)}`);
-        //     const errorMessage = error.response?.data?.error?.message || error.message || 'Failed to send WhatsApp message via Meta API';
-        //     throw new BadRequestException(errorMessage);
-        // }
+            try {
+                const apiRes = await axios.post(url, requestBody, {
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${accessToken}`,
+                    },
+                });
+                metaResponse = apiRes.data;
+            } catch (error: any) {
+                const errorDetails = error.response?.data || error.message;
+                winstonLog.error(`Error sending WhatsApp message: ${JSON.stringify(errorDetails)}`);
+                const errorMessage = error.response?.data?.error?.message || error.message || 'Failed to send WhatsApp message via Meta API';
+                throw new BadRequestException(errorMessage);
+            }
+        }
 
         // Generate unique message identifier for the outbound message
-        const sentMessageId = randomUUID();
+        const sentMessageId = metaResponse?.messages?.[0]?.id || randomUUID();
 
         // -------------------------------------------------------------------------
         // STEP 7: Persist outbound message in Chats table and link to ChatActivity
         // -------------------------------------------------------------------------
-        try {
-            let chatActivity: any = null;
+        if (!currentUser?.skipSaveChat) {
+            try {
+                let chatActivity: any = null;
 
-            // Prioritize explicitly specified activity ID
-            if (dto?.chat_activity_id) {
-                chatActivity = await this.chatActivityRepository.findOne({
-                    where: {
-                        Activity_Id: dto.chat_activity_id,
-                    },
-                });
-            }
+                // Prioritize explicitly specified activity ID
+                if (dto?.chat_activity_id) {
+                    chatActivity = await this.chatActivityRepository.findOne({
+                        where: {
+                            Activity_Id: dto.chat_activity_id,
+                        },
+                    });
+                }
 
-            // Fall back to most recent activity for the recipient
-            if (!chatActivity && recipient?.Id) {
-                chatActivity = await this.chatActivityRepository.findOne({
-                    where: {
+                // Fall back to most recent activity for the recipient
+                if (!chatActivity && recipient?.Id) {
+                    chatActivity = await this.chatActivityRepository.findOne({
+                        where: {
+                            Customer_Id: recipient.Id,
+                        },
+                        order: [['Started_At', 'DESC']],
+                    });
+                }
+
+                const activityId = randomUUID();
+                if (!chatActivity) {
+                    chatActivity = await this.chatActivityRepository.create({
+                        Activity_Id: dto?.chat_activity_id || activityId,
                         Customer_Id: recipient.Id,
-                    },
-                    order: [['Started_At', 'DESC']],
-                });
+                        Status: 0,
+                        Started_At: new Date(),
+                        Human_Takeover_At: null,
+                    });
+                }
+
+                const chatEntry = {
+                    Id: randomUUID(),
+                    Activity_Id: chatActivity.Activity_Id || activityId,
+                    From: phoneNumberId,
+                    To: whatsAppId,
+                    Timestamp: new Date(),
+                    Type: 'text',
+                    Content: textBody,
+                    Message_Id: sentMessageId,
+                };
+
+                await this.chatRepository.create(chatEntry);
+                winstonLog.info(`Saved sent WhatsApp message entry [${sentMessageId}] to Chats table`);
+            } catch (dbError: any) {
+                winstonLog.warn(`Message sent to Meta successfully, but failed saving chat entry: ${dbError?.message || dbError}`);
             }
-
-            const activityId = randomUUID();
-            if (!chatActivity) {
-                chatActivity = await this.chatActivityRepository.create({
-                    Activity_Id: dto?.chat_activity_id || activityId,
-                    Customer_Id: recipient.Id,
-                    Status: 0,
-                    Started_At: new Date(),
-                    Human_Takeover_At: null,
-                });
-            }
-
-            const chatEntry = {
-                Id: randomUUID(),
-                Activity_Id: chatActivity.Activity_Id || activityId,
-                From: phoneNumberId,
-                To: whatsAppId,
-                Timestamp: new Date(),
-                Type: 'text',
-                Content: textBody,
-                Message_Id: sentMessageId,
-            };
-
-            await this.chatRepository.create(chatEntry);
-            winstonLog.info(`Saved sent WhatsApp message entry [${sentMessageId}] to Chats table`);
-        } catch (dbError: any) {
-            winstonLog.warn(`Message sent to Meta successfully, but failed saving chat entry: ${dbError?.message || dbError}`);
         }
 
         // -------------------------------------------------------------------------

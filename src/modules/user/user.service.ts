@@ -30,7 +30,7 @@ export class UserService {
     @Inject(CUSTOMER_REPOSITORY)
     private readonly customerRepository: typeof CustomerModel,
     @Inject(DATABASE_CONNECTION) private DB: Sequelize,
-  ) {}
+  ) { }
 
   async create(user): Promise<UserModel> {
     return await this.userRepository.create<UserModel>(user);
@@ -220,22 +220,22 @@ export class UserService {
           },
           latest_activity: latestAct
             ? {
-                activity_id: latestAct.Activity_Id,
-                status: latestAct.Status,
-                status_label:
-                  Number(latestAct.Status) === ChatActivityStatus.HUMAN_ACTIVE
-                    ? 'human_active'
-                    : 'resolved',
-                started_at: latestAct.Started_At,
-                human_takeover_at: latestAct.Human_Takeover_At,
-                customer: latestAct.customer
-                  ? {
-                      id: latestAct.customer.Id,
-                      name: latestAct.customer.Name,
-                      phone_number: latestAct.customer.Phone_Number,
-                    }
-                  : null,
-              }
+              activity_id: latestAct.Activity_Id,
+              status: latestAct.Status,
+              status_label:
+                Number(latestAct.Status) === ChatActivityStatus.HUMAN_ACTIVE
+                  ? 'human_active'
+                  : 'resolved',
+              started_at: latestAct.Started_At,
+              human_takeover_at: latestAct.Human_Takeover_At,
+              customer: latestAct.customer
+                ? {
+                  id: latestAct.customer.Id,
+                  name: latestAct.customer.Name,
+                  phone_number: latestAct.customer.Phone_Number,
+                }
+                : null,
+            }
             : null,
         };
       });
@@ -259,7 +259,10 @@ export class UserService {
   /**
    * Returns a single detailed agent profile by UUID or User_Id with assigned active chats.
    */
-  async getAgentProfileById(id: string): Promise<any> {
+  async getAgentProfileById(user: any): Promise<any> {
+    const id = user.Id;
+    console.log("🚀 ~ UserService ~ getAgentProfileById ~ user:", user)
+
     try {
       const agent = await this.userRepository.findOne({
         attributes: [
@@ -268,8 +271,8 @@ export class UserService {
           'Name',
           'Email',
           'User_Type',
-          'Phone_Number',
-          'WhatsApp_Id',
+          // 'Phone_Number',
+          // 'WhatsApp_Id',
         ],
         where: {
           [Op.and]: [

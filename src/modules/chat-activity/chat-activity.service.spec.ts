@@ -210,7 +210,7 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         Status: 0,
         save: jest.fn().mockResolvedValue(true),
       });
-      mockChatRepo.create.mockResolvedValue({ Id: 'chat-entry-1' });
+      mockChatRepo.create.mockImplementation((entry) => Promise.resolve({ Id: entry.Id || 'chat-id', ...entry }));
 
       // Mock bot API reply
       const mockBotReply = {
@@ -220,12 +220,6 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         session_id: 'session-activity-999',
       };
       mockChatBotService.callBotApi.mockResolvedValue(mockBotReply);
-
-      // Spy on sendWhatsAppTextMessage
-      const sendSpy = jest.spyOn(service, 'sendWhatsAppTextMessage').mockResolvedValue({
-        success: true,
-        messageId: 'wamid.OUTBOUND123',
-      } as any);
 
       const incomingMsg = {
         sender: '8801812345678',
@@ -254,20 +248,17 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         language: 'en',
       });
 
-      // Verify sendWhatsAppTextMessage was dispatched with bot answer
-      expect(sendSpy).toHaveBeenCalledWith(
-        {
-          whatsapp_number: '8801812345678',
-          text: 'Hello Alice, how can I help you today?',
-          chat_activity_id: 'session-activity-999',
-        },
-        {
-          user_type: 'bot',
-          id: 'bot',
-          user_id: 'bot',
-        },
+      // Verify bot answer was saved to chat repository (STEP 7)
+      expect(mockChatRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          Activity_Id: 'session-activity-999',
+          Content: 'Hello Alice, how can I help you today?',
+          To: '8801812345678',
+        }),
       );
 
+      expect(result.botChat).toBeDefined();
+      expect(result.botChat.Content).toBe('Hello Alice, how can I help you today?');
       expect(result.botResponse).toEqual(mockBotReply);
     });
 
@@ -490,7 +481,7 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
       );
     });
 
-    it('should send WhatsApp message and NOT trigger email handoff when human_support is false', async () => {
+    it('should save bot answer in chat and NOT trigger email handoff when human_support is false', async () => {
       mockCustomerRepo.findOne.mockResolvedValueOnce(mockCustomer);
 
       const mockChatActivity = {
@@ -502,7 +493,7 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         save: jest.fn().mockResolvedValue(true),
       };
       mockChatActivityRepo.findOne.mockResolvedValueOnce(mockChatActivity);
-      mockChatRepo.create.mockResolvedValueOnce({ Id: 'chat-entry-2' });
+      mockChatRepo.create.mockImplementation((entry) => Promise.resolve({ Id: entry.Id || 'chat-id', ...entry }));
 
       mockChatBotService.callBotApi.mockResolvedValueOnce({
         success: true,
@@ -510,22 +501,18 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         human_support: false,
       });
 
-      const sendWhatsAppSpy = jest
-        .spyOn(service, 'sendWhatsAppTextMessage')
-        .mockResolvedValueOnce({ message_id: 'wa-out-123' } as any);
-
       const result = await service.processWhatsAppTextMessage(mockMessage as any);
 
-      // Verify normal bot reply was sent via WhatsApp
-      expect(sendWhatsAppSpy).toHaveBeenCalledWith(
+      // Verify bot answer was recorded into chat repository
+      expect(mockChatRepo.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          whatsapp_number: '16315551234',
-          text: 'Hello! How can I help you today?',
-          chat_activity_id: 'act-uuid-200',
+          Activity_Id: 'act-uuid-200',
+          Content: 'Hello! How can I help you today?',
+          To: '16315551234',
         }),
-        expect.any(Object),
       );
-      expect(result.sentWhatsAppMessage).toEqual({ message_id: 'wa-out-123' });
+      expect(result.botChat).toBeDefined();
+      expect(result.botChat.Content).toBe('Hello! How can I help you today?');
 
       // Verify status was NOT changed to 3 and email was NOT sent
       expect(mockChatActivity.Status).toBe(2);
@@ -566,6 +553,93 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
       expect(mockChatActivity.Status).toBe(3);
       expect(mockChatActivity.save).toHaveBeenCalled();
       expect(result.sentWhatsAppMessage).toBeNull();
+    });
+
+    it('should retry WhatsApp send 3 times on failure and notify agents if all attempts fail', async () => {
+      mockCustomerRepo.findOne.mockResolvedValueOnce(mockCustomer);
+
+      const mockChatActivity = {
+        Activity_Id: 'act-uuid-400',
+        Customer_Id: 'cust-uuid-1',
+        Status: 2,
+        Started_At: new Date(),
+        Human_Takeover_At: null as any,
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockChatActivityRepo.findOne.mockResolvedValueOnce(mockChatActivity);
+      mockChatRepo.create.mockImplementation((entry) => Promise.resolve({ Id: entry.Id || 'chat-id', ...entry }));
+
+      mockChatBotService.callBotApi.mockResolvedValueOnce({
+        success: true,
+        answer: 'Here is your bot answer',
+        human_support: false,
+      });
+
+      mockUserRepo.findAll.mockResolvedValueOnce([
+        { Id: 'agent-1', Name: 'Support Agent 1', Email: 'agent1@nec.com' },
+      ]);
+
+      const sendWhatsAppSpy = jest
+        .spyOn(service, 'sendWhatsAppTextMessage')
+        .mockRejectedValue(new Error('Meta WhatsApp API gateway timeout'));
+
+      const result = await service.processWhatsAppTextMessage(mockMessage as any);
+
+      // Verify it retried exactly 3 times
+      expect(sendWhatsAppSpy).toHaveBeenCalledTimes(3);
+
+      // Verify status escalated to 3 (HUMAN_ACTIVE)
+      expect(mockChatActivity.Status).toBe(3);
+      expect(mockChatActivity.Human_Takeover_At).toBeInstanceOf(Date);
+      expect(mockChatActivity.save).toHaveBeenCalled();
+
+      // Verify email alert dispatched to agents requesting manual response
+      expect(mockEmailSendService.sendAgentHandoffAlert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipients: ['agent1@nec.com'],
+          activityId: 'act-uuid-400',
+          customerMessage: expect.stringContaining('WhatsApp outbound message failed after 3 retry attempts'),
+        }),
+      );
+    });
+
+    it('should succeed if WhatsApp send retry succeeds on attempt 2 without escalating to agents', async () => {
+      mockCustomerRepo.findOne.mockResolvedValueOnce(mockCustomer);
+
+      const mockChatActivity = {
+        Activity_Id: 'act-uuid-500',
+        Customer_Id: 'cust-uuid-1',
+        Status: 2,
+        Started_At: new Date(),
+        Human_Takeover_At: null as any,
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockChatActivityRepo.findOne.mockResolvedValueOnce(mockChatActivity);
+      mockChatRepo.create.mockImplementation((entry) => Promise.resolve({ Id: entry.Id || 'chat-id', ...entry }));
+
+      mockChatBotService.callBotApi.mockResolvedValueOnce({
+        success: true,
+        answer: 'Here is your bot answer',
+        human_support: false,
+      });
+
+      const sendWhatsAppSpy = jest
+        .spyOn(service, 'sendWhatsAppTextMessage')
+        .mockRejectedValueOnce(new Error('Temporary network glitch'))
+        .mockResolvedValueOnce({
+          success: true,
+          data: { messageId: 'meta-msg-retry-success' },
+        } as any);
+
+      const result = await service.processWhatsAppTextMessage(mockMessage as any);
+
+      // Verify it retried and succeeded on attempt 2
+      expect(sendWhatsAppSpy).toHaveBeenCalledTimes(2);
+
+      // Verify status was NOT escalated
+      expect(mockChatActivity.Status).toBe(2);
+      expect(mockEmailSendService.sendAgentHandoffAlert).not.toHaveBeenCalled();
+      expect(result.sentWhatsAppMessage).toBeDefined();
     });
   });
 });
