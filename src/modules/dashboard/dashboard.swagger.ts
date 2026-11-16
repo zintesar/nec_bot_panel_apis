@@ -26,6 +26,24 @@ export function ApiDashboardSummaryDoc() {
 }
 
 /**
+ * Swagger documentation decorator for GET concise all-in-one dashboard
+ */
+export function ApiConciseDashboardDoc() {
+  return applyDecorators(
+    ApiOperation({
+      summary: 'Get concise all-in-one dashboard metrics (KPIs, pipeline, growth, live agents, waiting queue, recent feed)',
+      description:
+        'Provides a single consolidated, high-level operational snapshot containing top KPI cards, pipeline status breakdown, customer growth metrics, active agents with live durations, waiting queue items, and recent chat activities in a compact format.',
+    }),
+    ApiResponse({
+      status: 200,
+      description: 'Concise dashboard data retrieved successfully',
+    }),
+    ApiResponse({ status: 401, description: 'Unauthorized' }),
+  );
+}
+
+/**
  * Swagger documentation decorator for GET customer growth metrics
  */
 export function ApiCustomerGrowthDoc() {

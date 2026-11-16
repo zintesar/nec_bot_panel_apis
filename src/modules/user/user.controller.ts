@@ -26,88 +26,88 @@ import {
 } from './user.swagger';
 
 @ApiTags('User')
-@Controller('v1/user')
+@Controller('user')
 export class UserController {
   constructor(private userService: UserService) {}
 
   /**
-   * POST /v1/user
+   * POST /nbapi/user/v1
    * Creates a new user profile.
    */
   @ApiUserCreateDoc()
-  @Post('/')
+  @Post('v1')
   async userCreate(@Body() reqbody: UserDto) {
     return await this.userService.create(reqbody);
   }
 
   /**
-   * PUT /v1/user/:id
+   * PUT /nbapi/user/v1/:id
    * Updates user profile by ID.
    */
   @ApiUserEditDoc()
-  @Put('/:id')
+  @Put('v1/:id')
   async userEdit(@Param('id') id: string, @Body() reqbody: UserDto) {
     return await this.userService.update(id, reqbody);
   }
 
   /**
-   * DELETE /v1/user/:id
+   * DELETE /nbapi/user/v1/:id
    * Deletes user by ID.
    */
   @ApiUserDeleteDoc()
-  @Delete('/:id')
+  @Delete('v1/:id')
   async userDelete(@Param('id') id: string) {
     return await this.userService.delete(id);
   }
 
   /**
-   * GET /v1/user
+   * GET /nbapi/user/v1
    * Retrieves all users.
    */
   @ApiUserListDoc()
-  @Get('/')
+  @Get('v1')
   async userList() {
     return await this.userService.findAll();
   }
 
   /**
-   * GET /v1/user/agent/profile-list
+   * GET /nbapi/user/v1/agent/profile-list
    * Retrieves paginated agent profile list with workload stats.
    */
   @ApiUserAgentProfileListDoc()
   @UseGuards(JwtAuthGuard)
-  @Get(['agent/profile-list', 'agent-list', 'agents'])
+  @Get('v1/agent/profile-list')
   async agentProfileList(@Query() query: AgentProfileQueryDto) {
     return await this.userService.getAgentProfileList(query);
   }
 
   /**
-   * GET /v1/user/agent/profile/:id
+   * GET /nbapi/user/v1/agent/profile/:id
    * Retrieves single agent profile with active and recent chats.
    */
   @ApiUserAgentProfileByIdDoc()
   @UseGuards(JwtAuthGuard)
-  @Get(['agent/profile/:id', 'agent/:id'])
+  @Get('v1/agent/profile/:id')
   async agentProfileById(@Param('id') id: string) {
     return await this.userService.getAgentProfileById(id);
   }
 
   /**
-   * GET /v1/user/activity
+   * GET /nbapi/user/v1/activity
    * Retrieves all agents with their chat activities.
    */
   @ApiUserActivityDoc()
-  @Get('/activity')
+  @Get('v1/activity')
   async userActivity() {
     return await this.userService.findAllActivity();
   }
 
   /**
-   * GET /v1/user/:id
+   * GET /nbapi/user/v1/:id
    * Retrieves single user by UUID.
    */
   @ApiUserFindByIdDoc()
-  @Get('/:id')
+  @Get('v1/:id')
   async userFindById(@Param('id') id: string) {
     return await this.userService.findOneById(id);
   }

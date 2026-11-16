@@ -1,4 +1,5 @@
 export * from './user.model';
+export * from './user-temp.model';
 export * from './logs.model';
 export * from './chat-activity.model';
 export * from './user-type.model';

@@ -18,6 +18,7 @@ import {
 import { JwtAuthGuard } from '../../middleware/guards';
 import {
   ApiDashboardSummaryDoc,
+  ApiConciseDashboardDoc,
   ApiCustomerGrowthDoc,
   ApiChatStatusStatsDoc,
   ApiAgentActivityDoc,
@@ -27,26 +28,36 @@ import {
 @ApiTags('Dashboard')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
-@Controller(['dashboard', 'v1/dashboard'])
+@Controller('dashboard')
 export class DashboardController {
-  constructor(private readonly dashboardService: DashboardService) {}
+  constructor(private readonly dashboardService: DashboardService) { }
 
   /**
    * GET /nbapi/dashboard/v1/summary
    * Returns unified dashboard overview metrics (customer growth, chat pipeline, agent workforce).
    */
   @ApiDashboardSummaryDoc()
-  @Get(['v1/summary', 'summary', ''])
+  @Get('v1/summary')
   async getDashboardSummary() {
     return await this.dashboardService.getDashboardSummary();
   }
+
+  /**
+   * GET /nbapi/dashboard/v1/concise
+   * Returns concise all-in-one operational snapshot (KPIs, pipeline, growth, live agents, waiting queue, recent feed).
+   */
+  // @ApiConciseDashboardDoc()
+  // @Get('v1/summary')
+  // async getConciseDashboard() {
+  //   return await this.dashboardService.getConciseDashboard();
+  // }
 
   /**
    * GET /nbapi/dashboard/v1/customers/growth
    * Returns customer totals and percentage growth compared to preceding period (1d, 7d, 30d, 1y).
    */
   @ApiCustomerGrowthDoc()
-  @Get(['v1/customers/growth', 'customers/growth'])
+  @Get('v1/customers/growth')
   async getCustomerGrowth(@Query() query: CustomerGrowthQueryDto) {
     return await this.dashboardService.getCustomerGrowth(query);
   }
@@ -56,7 +67,7 @@ export class DashboardController {
    * Returns chat activity pipeline status breakdown (waiting, AI in progress, completed, human active).
    */
   @ApiChatStatusStatsDoc()
-  @Get(['v1/chat-activity/stats', 'chat-activity/stats'])
+  @Get('v1/chat-activity/stats')
   async getChatStatusStats(@Query() query: ChatStatusQueryDto) {
     return await this.dashboardService.getChatStatusStats(query);
   }
@@ -66,7 +77,7 @@ export class DashboardController {
    * Returns agent activity roster (presence status, assigned chat, interaction start time, duration).
    */
   @ApiAgentActivityDoc()
-  @Get(['v1/agent-activity', 'agent-activity'])
+  @Get('v1/agent-activity')
   async getAgentActivity(@Query() query: AgentActivityQueryDto) {
     return await this.dashboardService.getAgentActivity(query);
   }
@@ -76,7 +87,7 @@ export class DashboardController {
    * Records agent presence signal to maintain active online/away state.
    */
   @ApiAgentHeartbeatDoc()
-  @Post(['v1/agent/heartbeat', 'agent/heartbeat'])
+  @Post('v1/agent/heartbeat')
   async recordAgentHeartbeat(
     @Request() req: any,
     @Body() heartbeatDto: AgentHeartbeatDto,

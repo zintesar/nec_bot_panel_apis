@@ -8,6 +8,7 @@ describe('DashboardController', () => {
 
   const mockDashboardService = {
     getDashboardSummary: jest.fn(),
+    getConciseDashboard: jest.fn(),
     getCustomerGrowth: jest.fn(),
     getChatStatusStats: jest.fn(),
     getAgentActivity: jest.fn(),
@@ -40,6 +41,15 @@ describe('DashboardController', () => {
     const result = await controller.getDashboardSummary();
     expect(result).toBe(mockSummary);
     expect(mockDashboardService.getDashboardSummary).toHaveBeenCalled();
+  });
+
+  it('should delegate getConciseDashboard to service', async () => {
+    const mockConcise = { success: true, data: { kpis: {} } };
+    mockDashboardService.getConciseDashboard.mockResolvedValue(mockConcise);
+
+    const result = await controller.getConciseDashboard();
+    expect(result).toBe(mockConcise);
+    expect(mockDashboardService.getConciseDashboard).toHaveBeenCalled();
   });
 
   it('should delegate getCustomerGrowth to service', async () => {

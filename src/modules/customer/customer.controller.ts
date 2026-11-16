@@ -17,7 +17,7 @@ import {
   CustomerProfileQueryDto,
   UpdateCustomerDto,
 } from '../../dto/customer.dto';
-import { JwtAuthGuard } from '../../middleware/guards';
+import { JwtAdminAuthGuard, JwtAuthGuard } from '../../middleware/guards';
 import {
   ApiGetCustomerProfileListDoc,
   ApiGetCustomerProfileByIdDoc,
@@ -28,17 +28,17 @@ import {
 
 @ApiTags('Customer')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
-@Controller(['customer', 'v1/customer'])
+@UseGuards(JwtAdminAuthGuard)
+@Controller('customer')
 export class CustomerController {
-  constructor(private readonly customerService: CustomerService) {}
+  constructor(private readonly customerService: CustomerService) { }
 
   /**
    * GET /nbapi/customer/v1/profile-list
    * Retrieves paginated customer profile list with stats, status, and last activity.
    */
   @ApiGetCustomerProfileListDoc()
-  @Get(['v1/profile-list', 'profile-list', 'v1/list', 'list', ''])
+  @Get('v1/profile-list')
   async getCustomerProfileList(@Query() query: CustomerProfileQueryDto) {
     return await this.customerService.getCustomerProfileList(query);
   }
@@ -48,7 +48,7 @@ export class CustomerController {
    * Retrieves single customer profile details and chat activity history by ID/phone/WhatsApp ID.
    */
   @ApiGetCustomerProfileByIdDoc()
-  @Get(['v1/profile/:id', 'profile/:id', ':id'])
+  @Get('v1/profile/:id')
   async getCustomerProfileById(@Param('id') id: string) {
     if (!id) {
       throw new BadRequestException('Customer ID is required');
@@ -56,36 +56,36 @@ export class CustomerController {
     return await this.customerService.getCustomerProfileById(id);
   }
 
-  /**
-   * POST /nbapi/customer
-   * Creates a new customer profile.
-   */
-  @ApiCreateCustomerDoc()
-  @Post(['/', 'v1/create'])
-  async createCustomer(@Body() createDto: CreateCustomerDto) {
-    return await this.customerService.create(createDto);
-  }
+  // /**
+  //  * POST /nbapi/customer/v1/create
+  //  * Creates a new customer profile.
+  //  */
+  // @ApiCreateCustomerDoc()
+  // @Post('v1/create')
+  // async createCustomer(@Body() createDto: CreateCustomerDto) {
+  //   return await this.customerService.create(createDto);
+  // }
 
-  /**
-   * PUT /nbapi/customer/:id
-   * Updates customer profile by ID.
-   */
-  @ApiUpdateCustomerDoc()
-  @Put(['/:id', 'v1/update/:id'])
-  async updateCustomer(
-    @Param('id') id: string,
-    @Body() updateDto: UpdateCustomerDto,
-  ) {
-    return await this.customerService.update(id, updateDto);
-  }
+  // /**
+  //  * PUT /nbapi/customer/v1/update/:id
+  //  * Updates customer profile by ID.
+  //  */
+  // @ApiUpdateCustomerDoc()
+  // @Put('v1/update/:id')
+  // async updateCustomer(
+  //   @Param('id') id: string,
+  //   @Body() updateDto: UpdateCustomerDto,
+  // ) {
+  //   return await this.customerService.update(id, updateDto);
+  // }
 
-  /**
-   * DELETE /nbapi/customer/:id
-   * Deletes a customer profile by ID.
-   */
-  @ApiDeleteCustomerDoc()
-  @Delete(['/:id', 'v1/delete/:id'])
-  async deleteCustomer(@Param('id') id: string) {
-    return await this.customerService.delete(id);
-  }
+  // /**
+  //  * DELETE /nbapi/customer/v1/delete/:id
+  //  * Deletes a customer profile by ID.
+  //  */
+  // @ApiDeleteCustomerDoc()
+  // @Delete('v1/delete/:id')
+  // async deleteCustomer(@Param('id') id: string) {
+  //   return await this.customerService.delete(id);
+  // }
 }

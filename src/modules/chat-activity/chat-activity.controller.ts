@@ -189,7 +189,7 @@ export class ChatActivityController {
     @ApiSendWhatsAppMessageDoc()
     // @UseGuards(skipModule)
     @UseGuards(JwtAuthGuard)
-    @Post(['v1/send-message', 'send-message'])
+    @Post('v1/send-message')
     async sendWhatsAppMessage(
         @Body() sendDto: SendWhatsAppTextMessageDto,
         @Request() req: any,
@@ -203,7 +203,7 @@ export class ChatActivityController {
      */
     @ApiBotLoginDoc()
     @UseGuards(skipModule)
-    @Post(['v1/bot-login', 'bot-login'])
+    @Post('v1/bot-login')
     async botLogin(
         @Body() body?: BotLoginDto,
     ): Promise<any> {
@@ -216,7 +216,7 @@ export class ChatActivityController {
      */
     @ApiSetPriorityDoc()
     @UseGuards(skipModule)
-    @Post(['v1/set-priority', 'set-priority'])
+    @Post('v1/set-priority')
     async setPriority(
         @Body() body: SetPriorityDto,
     ): Promise<any> {

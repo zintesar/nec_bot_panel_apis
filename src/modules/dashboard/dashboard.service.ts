@@ -625,4 +625,377 @@ export class DashboardService {
       throw new BadRequestException('Failed to load dashboard summary');
     }
   }
+
+  /**
+   * Concise all-in-one operational dashboard.
+   * Self-contained direct query execution returning top KPIs, pipeline breakdown,
+   * growth trends, live active agents, prioritized waiting queue, and recent activities
+   * without reusing or coupling with other endpoint functions.
+   */
+  async getConciseDashboard(): Promise<any> {
+    try {
+      const now = new Date();
+      const nowTime = now.getTime();
+      const sevenDaysAgo = new Date(nowTime - 7 * 24 * 60 * 60 * 1000);
+      const fourteenDaysAgo = new Date(nowTime - 14 * 24 * 60 * 60 * 1000);
+
+      // Independent direct parallel database queries without reusing other endpoint functions
+      const [
+        totalCustomers,
+        recentCustomerActivities,
+        chatStatusCounts,
+        agents,
+        activeChats,
+        waitingQueue,
+        recentActivities,
+      ] = await Promise.all([
+        // 1. Total customers count
+        this.customerRepository.count(),
+
+        // 2. Customer acquisition in current vs previous 7-day window
+        this.chatActivityRepository.findAll({
+          attributes: [
+            'Customer_Id',
+            [Sequelize.fn('MIN', Sequelize.col('Started_At')), 'first_interaction'],
+          ],
+          where: {
+            Started_At: { [Op.gte]: fourteenDaysAgo },
+            Customer_Id: { [Op.ne]: null },
+          },
+          group: ['Customer_Id'],
+          raw: true,
+        }),
+
+        // 3. Status pipeline breakdown counts
+        this.chatActivityRepository.findAll({
+          attributes: [
+            'Status',
+            [Sequelize.fn('COUNT', Sequelize.col('Activity_Id')), 'count'],
+          ],
+          group: ['Status'],
+          raw: true,
+        }),
+
+        // 4. Agent users
+        this.userRepository.findAll({
+          attributes: [
+            'Id',
+            'User_Id',
+            'Name',
+            'Email',
+            'Phone_Number',
+            'WhatsApp_Id',
+          ],
+          where: {
+            User_Type: { [Op.in]: ['agent', 'Agent', 'AGENT'] },
+          },
+          raw: true,
+        }),
+
+        // 5. Currently active chats assigned to agents
+        this.chatActivityRepository.findAll({
+          where: {
+            Status: ChatActivityStatus.HUMAN_ACTIVE,
+            Agent_Id: { [Op.ne]: null },
+          },
+          include: [
+            {
+              model: this.customerRepository,
+              as: 'customer',
+              attributes: ['Id', 'Name', 'Phone_Number', 'WhatsApp_Id'],
+              required: false,
+            },
+          ],
+          order: [['Human_Takeover_At', 'DESC']],
+        }),
+
+        // 6. Waiting queue prioritized
+        this.chatActivityRepository.findAll({
+          where: { Status: ChatActivityStatus.WAITING },
+          include: [
+            {
+              model: this.customerRepository,
+              as: 'customer',
+              attributes: ['Id', 'Name', 'Phone_Number', 'WhatsApp_Id'],
+              required: false,
+            },
+          ],
+          order: [
+            ['Priority', 'DESC'],
+            ['Started_At', 'ASC'],
+          ],
+          limit: 10,
+        }),
+
+        // 7. Recent chat activities
+        this.chatActivityRepository.findAll({
+          include: [
+            {
+              model: this.customerRepository,
+              as: 'customer',
+              attributes: ['Id', 'Name', 'Phone_Number', 'WhatsApp_Id'],
+              required: false,
+            },
+            {
+              model: this.userRepository,
+              as: 'agent',
+              attributes: ['Id', 'Name', 'User_Id', 'Email'],
+              required: false,
+            },
+          ],
+          order: [['Started_At', 'DESC']],
+          limit: 10,
+        }),
+      ]);
+
+      // Calculate 7-day customer growth
+      let current7dCount = 0;
+      let previous7dCount = 0;
+      for (const item of recentCustomerActivities as any[]) {
+        const ts = new Date(item.first_interaction || item.Started_At).getTime();
+        if (ts >= sevenDaysAgo.getTime() && ts <= nowTime) {
+          current7dCount++;
+        } else if (ts >= fourteenDaysAgo.getTime() && ts < sevenDaysAgo.getTime()) {
+          previous7dCount++;
+        }
+      }
+      const growthMetric = this.calculatePercentageGrowth(
+        current7dCount,
+        previous7dCount,
+      );
+
+      // Calculate chat pipeline counts
+      let waitingCount = 0;
+      let aiActiveCount = 0;
+      let humanActiveCount = 0;
+      let resolvedCount = 0;
+
+      for (const row of chatStatusCounts as any[]) {
+        const st = Number(row.Status);
+        const cnt = Number(row.count) || 0;
+        if (st === ChatActivityStatus.WAITING) waitingCount = cnt;
+        else if (st === ChatActivityStatus.RESOLVED) resolvedCount = cnt;
+        else if (st === ChatActivityStatus.AI_ACTIVE) aiActiveCount = cnt;
+        else if (st === ChatActivityStatus.HUMAN_ACTIVE) humanActiveCount = cnt;
+      }
+
+      const totalChats =
+        waitingCount + aiActiveCount + humanActiveCount + resolvedCount;
+      const resolutionRate =
+        totalChats > 0
+          ? Number(((resolvedCount / totalChats) * 100).toFixed(2))
+          : 0;
+
+      // Active chat map by Agent_Id
+      const activeChatByAgent = new Map<string, any>();
+      for (const chat of activeChats) {
+        if (chat.Agent_Id && !activeChatByAgent.has(chat.Agent_Id)) {
+          activeChatByAgent.set(chat.Agent_Id, chat);
+        }
+      }
+
+      // Calculate agent workforce presence
+      const FIVE_MINUTES = 5 * 60 * 1000;
+      const THIRTY_MINUTES = 30 * 60 * 1000;
+
+      let onlineCount = 0;
+      let busyCount = 0;
+      let availableCount = 0;
+      let awayCount = 0;
+      let offlineCount = 0;
+
+      const activeAgentsList: any[] = [];
+
+      for (const agent of agents) {
+        const activeChat = activeChatByAgent.get(agent.Id) || null;
+        const isActivelyAssigned = Boolean(activeChat);
+
+        const presenceRecord = DashboardService.agentPresenceMap.get(agent.Id);
+        const lastSeen = presenceRecord ? presenceRecord.lastSeen : null;
+
+        let presenceStatus: 'online' | 'away' | 'offline' = 'offline';
+        let subStatus: 'busy' | 'available' | 'away' | 'offline' = 'offline';
+
+        if (isActivelyAssigned) {
+          presenceStatus = 'online';
+          subStatus = 'busy';
+        } else if (presenceRecord && presenceRecord.explicitStatus === 'away') {
+          presenceStatus = 'away';
+          subStatus = 'away';
+        } else if (lastSeen && nowTime - lastSeen < FIVE_MINUTES) {
+          presenceStatus = 'online';
+          subStatus = 'available';
+        } else if (lastSeen && nowTime - lastSeen < THIRTY_MINUTES) {
+          presenceStatus = 'away';
+          subStatus = 'away';
+        } else {
+          presenceStatus = 'offline';
+          subStatus = 'offline';
+        }
+
+        if (presenceStatus === 'online') {
+          onlineCount++;
+          if (subStatus === 'busy') busyCount++;
+          else availableCount++;
+        } else if (presenceStatus === 'away') {
+          awayCount++;
+        } else {
+          offlineCount++;
+        }
+
+        if (presenceStatus === 'online' || isActivelyAssigned) {
+          let currentChatData: any = null;
+          if (activeChat) {
+            const takeoverTime = activeChat.Human_Takeover_At
+              ? new Date(activeChat.Human_Takeover_At).getTime()
+              : new Date(activeChat.Started_At).getTime();
+            const elapsedSeconds = Math.max(
+              0,
+              Math.floor((nowTime - takeoverTime) / 1000),
+            );
+
+            currentChatData = {
+              activity_id: activeChat.Activity_Id,
+              customer_name: activeChat.customer?.Name || null,
+              customer_phone:
+                activeChat.customer?.Phone_Number ||
+                (activeChat.customer?.WhatsApp_Id
+                  ? String(activeChat.customer.WhatsApp_Id)
+                  : null),
+              started_at:
+                activeChat.Human_Takeover_At || activeChat.Started_At,
+              duration: this.formatDuration(elapsedSeconds),
+              duration_seconds: elapsedSeconds,
+            };
+          }
+
+          activeAgentsList.push({
+            agent_id: agent.Id,
+            user_id: agent.User_Id,
+            name: agent.Name,
+            email: agent.Email,
+            presence: presenceStatus,
+            sub_status: subStatus,
+            current_chat: currentChatData,
+          });
+        }
+      }
+
+      const priorityLabels: Record<number, string> = {
+        1: 'Low',
+        2: 'Medium',
+        3: 'High',
+        4: 'Urgent',
+      };
+
+      const statusLabels: Record<number, string> = {
+        0: 'waiting',
+        1: 'resolved',
+        2: 'ai_active',
+        3: 'human_active',
+      };
+
+      // Format waiting queue
+      const formattedWaitingQueue = waitingQueue.map((item: any) => {
+        const itemStarted = item.Started_At
+          ? new Date(item.Started_At).getTime()
+          : nowTime;
+        const elapsedSeconds = Math.max(
+          0,
+          Math.floor((nowTime - itemStarted) / 1000),
+        );
+        return {
+          activity_id: item.Activity_Id,
+          customer_id: item.Customer_Id,
+          customer_name: item.customer?.Name || null,
+          customer_phone:
+            item.customer?.Phone_Number ||
+            (item.customer?.WhatsApp_Id
+              ? String(item.customer.WhatsApp_Id)
+              : null),
+          priority: item.Priority || 1,
+          priority_label: priorityLabels[item.Priority] || 'Low',
+          waiting_since: item.Started_At,
+          wait_duration: this.formatDuration(elapsedSeconds),
+          wait_duration_seconds: elapsedSeconds,
+        };
+      });
+
+      // Format recent activities
+      const formattedRecentActivities = recentActivities.map((act: any) => ({
+        activity_id: act.Activity_Id,
+        customer_id: act.Customer_Id,
+        customer_name: act.customer?.Name || null,
+        customer_phone:
+          act.customer?.Phone_Number ||
+          (act.customer?.WhatsApp_Id ? String(act.customer.WhatsApp_Id) : null),
+        agent_id: act.Agent_Id,
+        agent_name: act.agent?.Name || null,
+        status: act.Status,
+        status_label: statusLabels[act.Status] || 'unknown',
+        priority: act.Priority || 1,
+        priority_label: priorityLabels[act.Priority] || 'Low',
+        started_at: act.Started_At,
+        takeover_at: act.Human_Takeover_At,
+      }));
+
+      // Top KPIs
+      const kpis = {
+        total_customers: totalCustomers,
+        new_customers_7d: current7dCount,
+        customer_growth_7d_percent: growthMetric.percentage_change,
+        customer_growth_trend: growthMetric.trend,
+        total_chats: totalChats,
+        active_chats: humanActiveCount + aiActiveCount,
+        waiting_chats: waitingCount,
+        resolved_chats: resolvedCount,
+        resolution_rate_percent: resolutionRate,
+        total_agents: agents.length,
+        online_agents: onlineCount,
+        busy_agents: busyCount,
+        available_agents: availableCount,
+      };
+
+      return {
+        success: true,
+        data: {
+          kpis,
+          chat_pipeline: {
+            waiting: waitingCount,
+            ai_active: aiActiveCount,
+            human_active: humanActiveCount,
+            resolved: resolvedCount,
+            total: totalChats,
+            resolution_rate_percent: resolutionRate,
+          },
+          customer_growth: {
+            total_customers: totalCustomers,
+            period: '7d',
+            growth: {
+              current_period_count: current7dCount,
+              previous_period_count: previous7dCount,
+              percentage_change: growthMetric.percentage_change,
+              trend: growthMetric.trend,
+            },
+          },
+          live_workforce: {
+            summary: {
+              total_agents: agents.length,
+              online_count: onlineCount,
+              busy_count: busyCount,
+              available_count: availableCount,
+              away_count: awayCount,
+              offline_count: offlineCount,
+            },
+            active_agents: activeAgentsList,
+          },
+          waiting_queue: formattedWaitingQueue,
+          recent_activities: formattedRecentActivities,
+        },
+      };
+    } catch (error) {
+      winstonLog.error(`Error in getConciseDashboard: ${error?.message || error}`);
+      throw new BadRequestException('Failed to load concise dashboard');
+    }
+  }
 }

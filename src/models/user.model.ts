@@ -79,6 +79,48 @@ export class UserModel extends Model {
   })
   Token_Version: number;
 
+  @Column({
+    type: DataType.STRING(50),
+    allowNull: true,
+    field: 'Created_By',
+  })
+  Created_By: string;
+
+  @Column({
+    type: DataType.DATE,
+    allowNull: true,
+    field: 'Created_At',
+  })
+  Created_At: Date;
+
+  @Column({
+    type: DataType.STRING(50),
+    allowNull: true,
+    field: 'Updated_By',
+  })
+  Updated_By: string;
+
+  @Column({
+    type: DataType.DATE,
+    allowNull: true,
+    field: 'Updated_At',
+  })
+  Updated_At: Date;
+
+  @Column({
+    type: DataType.STRING(50),
+    allowNull: true,
+    field: 'Approved_By',
+  })
+  Approved_By: string;
+
+  @Column({
+    type: DataType.DATE,
+    allowNull: true,
+    field: 'Approved_At',
+  })
+  Approved_At: Date;
+
   @HasMany(() => ChatActivityModel, {
     sourceKey: 'Id',
     foreignKey: 'Agent_Id',

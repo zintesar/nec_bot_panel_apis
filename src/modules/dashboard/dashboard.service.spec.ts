@@ -40,7 +40,7 @@ describe('DashboardService', () => {
   const mockDb = {};
 
   beforeEach(async () => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -220,6 +220,57 @@ describe('DashboardService', () => {
       expect(result.data.customers).toBeDefined();
       expect(result.data.chat_pipeline).toBeDefined();
       expect(result.data.agents_summary).toBeDefined();
+    });
+  });
+
+  describe('getConciseDashboard', () => {
+    it('should return all-in-one concise dashboard payload with KPIs, waiting queue, and recent activities', async () => {
+      mockCustomerRepo.count.mockResolvedValue(100);
+      mockChatActivityRepo.findAll.mockImplementation((options: any) => {
+        if (options?.where?.Status === 0) { // ChatActivityStatus.WAITING
+          return Promise.resolve([
+            {
+              Activity_Id: 'wait-1',
+              Customer_Id: 'cust-1',
+              Priority: 3,
+              Started_At: new Date(),
+              customer: { Name: 'Alice', Phone_Number: '123' },
+            },
+          ]);
+        }
+        if (options?.include && options?.order?.[0]?.[0] === 'Started_At') {
+          return Promise.resolve([
+            {
+              Activity_Id: 'rec-1',
+              Customer_Id: 'cust-1',
+              Agent_Id: 'agent-1',
+              Status: 3,
+              Priority: 2,
+              Started_At: new Date(),
+              Human_Takeover_At: new Date(),
+              customer: { Name: 'Alice', Phone_Number: '123' },
+              agent: { Name: 'Bob', User_Id: 'AGENT01' },
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+
+      mockUserRepo.findAll.mockResolvedValue([]);
+
+      const result = await service.getConciseDashboard();
+      expect(result.success).toBe(true);
+      expect(result.data.kpis).toBeDefined();
+      expect(result.data.kpis.total_customers).toBe(100);
+      expect(result.data.chat_pipeline).toBeDefined();
+      expect(result.data.customer_growth).toBeDefined();
+      expect(result.data.live_workforce).toBeDefined();
+      expect(result.data.waiting_queue).toHaveLength(1);
+      expect(result.data.waiting_queue[0].customer_name).toBe('Alice');
+      expect(result.data.waiting_queue[0].priority_label).toBe('High');
+      expect(result.data.recent_activities).toHaveLength(1);
+      expect(result.data.recent_activities[0].agent_name).toBe('Bob');
+      expect(result.data.recent_activities[0].status_label).toBe('human_active');
     });
   });
 });

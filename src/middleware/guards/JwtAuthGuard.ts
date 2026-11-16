@@ -66,6 +66,33 @@ export class JwtResetPinGuard extends AuthGuard('jwt-reset-pin') {
 }
 
 @Injectable()
+export class JwtAdminAuthGuard extends AuthGuard('jwt') {
+  private context;
+  canActivate(context: ExecutionContext) {
+    // Add your custom authentication logic here
+    // for example, call super.logIn(request) to establish a session.
+    this.context = context;
+    return super.canActivate(context);
+  }
+  handleRequest(err: any, user: any, info: any, context: any, status: any) {
+    // console.log('user ',user)
+    if (!user || info instanceof JsonWebTokenError) {
+      const req = this.context.switchToHttp().getRequest();
+      throw new UnauthorizedException(UNAUTHORIZED(null, req));
+    }
+
+    const userType = (user.user_type || user.User_Type || '').toLowerCase();
+    if (userType !== 'admin') {
+      const req = this.context.switchToHttp().getRequest();
+      throw new UnauthorizedException(UNAUTHORIZED(null, req));
+    }
+
+    return super.handleRequest(err, user, info, context, status);
+  }
+}
+
+
+@Injectable()
 export class LocalAuthGuard extends AuthGuard('local') {
   private context;
   canActivate(context: ExecutionContext) {
