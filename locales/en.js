@@ -20,5 +20,8 @@
 	"email must be an email": "email must be an email",
 	"password must be longer than or equal to 6 characters": "password must be longer than or equal to 6 characters",
 	"agent_id must be a string": "agent_id must be a string",
-	"agent_id should not be empty": "agent_id should not be empty"
+	"agent_id should not be empty": "agent_id should not be empty",
+	"Must be a valid email address": "Must be a valid email address",
+	"Email address is required": "Email address is required",
+	"otp must be a string": "otp must be a string"
 }

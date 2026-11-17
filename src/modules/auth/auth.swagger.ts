@@ -50,3 +50,46 @@ export function ApiRegisterDoc() {
   );
 }
 
+/**
+ * Swagger documentation decorator for POST forgot-password (request OTP)
+ */
+export function ApiForgotPasswordDoc() {
+  return applyDecorators(
+    ApiOperation({
+      summary: 'Request a 6-digit OTP verification code for password reset',
+      description:
+        'Validates email existence, generates a 6-digit OTP code with 10-minute validity, and sends it via email. Rate-limited to one request per 60 seconds.',
+    }),
+    ApiResponse({
+      status: 200,
+      description: 'Verification code sent to email',
+    }),
+    ApiResponse({
+      status: 400,
+      description: 'Rate limit cooldown active or invalid request',
+    }),
+  );
+}
+
+/**
+ * Swagger documentation decorator for POST verify-otp (verify & receive temporary password)
+ */
+export function ApiVerifyOtpResetPasswordDoc() {
+  return applyDecorators(
+    ApiOperation({
+      summary: 'Verify OTP code and receive a new temporary password via email',
+      description:
+        'Validates the 6-digit OTP code against brute force limits (max 5 attempts). Upon verification, generates a high-entropy temporary password, updates the user account, invalidates existing JWT sessions, and emails the temporary password to the user.',
+    }),
+    ApiResponse({
+      status: 200,
+      description: 'Temporary password generated and sent to email',
+    }),
+    ApiResponse({
+      status: 400,
+      description: 'Invalid, expired, or maximum attempts exceeded for OTP',
+    }),
+  );
+}
+
+

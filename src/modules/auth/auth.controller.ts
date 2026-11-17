@@ -9,13 +9,21 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard, JwtRefreshAuthGuard } from './guards';
-import { LoginAuthDto, RefreshAuthDto, RegisterAuthDto } from '../../dto';
+import {
+  LoginAuthDto,
+  RefreshAuthDto,
+  RegisterAuthDto,
+  ForgotPasswordDto,
+  VerifyOtpResetPasswordDto,
+} from '../../dto';
 import { UNAUTHORIZED } from '../../helpers/responseHelper';
 import {
   ApiLoginDoc,
   ApiRefreshTokenDoc,
   ApiLogoutDoc,
   ApiRegisterDoc,
+  ApiForgotPasswordDoc,
+  ApiVerifyOtpResetPasswordDoc,
 } from './auth.swagger';
 
 @ApiTags('Auth')
@@ -76,5 +84,26 @@ export class AuthController {
   @Post('v1/register')
   async register(@Request() req, @Body() register: RegisterAuthDto) {
     return this.authService.register(register);
+  }
+
+  /**
+   * POST /auth/v1/forgot-password
+   * Generates a 6-digit OTP verification code and emails it to the user.
+   */
+  @ApiForgotPasswordDoc()
+  @Post('v1/forgot-password')
+  async forgotPassword(@Body() dto: ForgotPasswordDto) {
+    return this.authService.requestPasswordResetOtp(dto);
+  }
+
+  /**
+   * POST /auth/v1/verify-otp
+   * Validates the 6-digit OTP, generates a temporary password,
+   * updates the user account, and emails the temporary password to the user.
+   */
+  @ApiVerifyOtpResetPasswordDoc()
+  @Post('v1/verify-otp')
+  async verifyOtpAndResetPassword(@Body() dto: VerifyOtpResetPasswordDto) {
+    return this.authService.verifyOtpAndGenerateTemporaryPassword(dto);
   }
 }

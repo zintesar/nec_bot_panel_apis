@@ -6,7 +6,7 @@ import {
   ApiParam,
   ApiBody,
 } from '@nestjs/swagger';
-import { UserDto } from '../../dto';
+import { UserDto, ChangePasswordDto } from '../../dto';
 
 /**
  * Swagger documentation decorator for POST create user
@@ -99,6 +99,25 @@ export function ApiUserFindByIdDoc() {
     ApiOperation({ summary: 'Find user by ID' }),
     ApiParam({ name: 'id', description: 'User UUID' }),
     ApiResponse({ status: 200, description: 'User found successfully' }),
+    ApiResponse({ status: 404, description: 'User not found' }),
+  );
+}
+
+/**
+ * Swagger documentation decorator for PUT change-password
+ */
+export function ApiUserChangePasswordDoc() {
+  return applyDecorators(
+    ApiOperation({
+      summary: 'Change password for the authenticated user (user ID extracted from JWT token)',
+      description:
+        'Validates current password, updates to new password, and invalidates active JWT sessions via Token_Version increment.',
+    }),
+    ApiBearerAuth(),
+    ApiBody({ type: ChangePasswordDto }),
+    ApiResponse({ status: 200, description: 'Password changed successfully' }),
+    ApiResponse({ status: 400, description: 'Current password does not match or validation failed' }),
+    ApiResponse({ status: 401, description: 'Unauthorized' }),
     ApiResponse({ status: 404, description: 'User not found' }),
   );
 }

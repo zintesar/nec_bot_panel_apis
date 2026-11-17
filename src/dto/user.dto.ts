@@ -59,3 +59,23 @@ export class UserEmailDto {
   @IsEmail()
   readonly email: string;
 }
+
+export class ChangePasswordDto {
+  @ApiProperty({
+    description: 'Current password of the user',
+    example: 'OldPass@123',
+  })
+  @IsNotEmpty({ message: 'Current password is required' })
+  @IsString()
+  readonly current_password: string;
+
+  @ApiProperty({
+    description: 'New password (minimum 6 characters)',
+    example: 'NewPass@123',
+    minLength: 6,
+  })
+  @IsNotEmpty({ message: 'New password is required' })
+  @IsString()
+  @MinLength(6, { message: 'New password must be at least 6 characters' })
+  readonly new_password: string;
+}

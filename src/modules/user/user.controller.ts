@@ -8,10 +8,11 @@ import {
   Param,
   Query,
   UseGuards,
+  Request,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { UserService } from './user.service';
-import { UserDto } from '../../dto';
+import { UserDto, ChangePasswordDto } from '../../dto';
 import { AgentProfileQueryDto } from '../../dto/agent.dto';
 import { JwtAuthGuard } from '../../middleware/guards';
 import {
@@ -23,12 +24,13 @@ import {
   ApiUserAgentProfileByIdDoc,
   ApiUserActivityDoc,
   ApiUserFindByIdDoc,
+  ApiUserChangePasswordDoc,
 } from './user.swagger';
 
 @ApiTags('User')
 @Controller('user')
 export class UserController {
-  constructor(private userService: UserService) {}
+  constructor(private userService: UserService) { }
 
   /**
    * POST /nbapi/user/v1
@@ -110,5 +112,22 @@ export class UserController {
   @Get('v1/:id')
   async userFindById(@Param('id') id: string) {
     return await this.userService.findOneById(id);
+  }
+
+  /**
+   * PUT /nbapi/user/v1/change-password
+   * Changes password for the authenticated user.
+   * User ID is automatically extracted from JWT token (req.user).
+   */
+  @ApiUserChangePasswordDoc()
+  @UseGuards(JwtAuthGuard)
+  @Put('v1/change-password')
+  async changePassword(
+    @Request() req: any,
+    @Body() dto: ChangePasswordDto,
+  ) {
+    const userId =
+      req.user?.id || req.user?.Id || req.user?.user_id || req.user?.User_Id;
+    return await this.userService.changePassword(userId, dto);
   }
 }

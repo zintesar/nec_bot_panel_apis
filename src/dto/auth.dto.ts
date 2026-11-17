@@ -124,3 +124,32 @@ export class BotLoginDto {
   readonly password?: string;
 }
 
+export class ForgotPasswordDto {
+  @ApiProperty({
+    description: 'Registered email address of the account',
+    example: 'agent.smith@example.com',
+  })
+  @IsNotEmpty({ message: 'Email address is required' })
+  @IsEmail({}, { message: 'Must be a valid email address' })
+  readonly email: string;
+}
+
+export class VerifyOtpResetPasswordDto {
+  @ApiProperty({
+    description: 'Registered email address of the account',
+    example: 'agent.smith@example.com',
+  })
+  @IsNotEmpty({ message: 'Email address is required' })
+  @IsEmail({}, { message: 'Must be a valid email address' })
+  readonly email: string;
+
+  @ApiProperty({
+    description: '6-digit OTP code received via email',
+    example: '592814',
+  })
+  @IsNotEmpty({ message: 'OTP verification code is required' })
+  @IsString()
+  readonly otp: string;
+}
+
+

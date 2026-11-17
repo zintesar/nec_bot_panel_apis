@@ -31,6 +31,7 @@ import {
   MakerCheckerActionDto,
   PendingMakerCheckerQueryDto,
 } from '../../dto/agent.dto';
+import { ChangePasswordDto } from '../../dto';
 import { winstonLog } from '../../config/winstonLog';
 
 @Injectable()
@@ -71,6 +72,59 @@ export class UserService {
   async delete(id: string): Promise<string> {
     await this.userRepository.destroy<UserModel>({ where: { id } });
     return 'user deleted';
+  }
+
+  /**
+   * Changes the password for an authenticated user.
+   * Validates current password, hashes new password, increments Token_Version,
+   * and updates audit metadata.
+   */
+  async changePassword(userId: string, dto: ChangePasswordDto): Promise<any> {
+    if (!userId) {
+      throw new UnauthorizedException('User ID not found in token context');
+    }
+
+    const user = await this.userRepository.findOne({
+      where: {
+        [Op.or]: [{ Id: userId }, { User_Id: userId }],
+      },
+    });
+
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    if (!dto.current_password) {
+      throw new BadRequestException('Current password is required');
+    }
+
+    if (!dto.new_password || dto.new_password.length < 6) {
+      throw new BadRequestException('New password must be at least 6 characters');
+    }
+
+    const isMatch = await bcrypt.compare(dto.current_password, user.Password);
+    if (!isMatch) {
+      throw new BadRequestException('Current password does not match');
+    }
+
+    if (dto.current_password === dto.new_password) {
+      throw new BadRequestException('New password cannot be the same as current password');
+    }
+
+    const hashedPassword = await bcrypt.hash(dto.new_password, 10);
+    const now = new Date();
+
+    await user.update({
+      Password: hashedPassword,
+      Token_Version: (user.Token_Version || 1) + 1,
+      Updated_At: now,
+      Updated_By: user.User_Id || user.Id || 'self',
+    });
+
+    return {
+      success: true,
+      message: 'Password changed successfully',
+    };
   }
 
   async findAllActivity(): Promise<UserModel[]> {

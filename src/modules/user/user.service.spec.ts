@@ -7,7 +7,12 @@ import {
   USER_REPOSITORY,
   USER_TEMP_REPOSITORY,
 } from '../../config/constants';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import * as bcrypt from 'bcryptjs';
 
 jest.mock('../../config/winstonLog', () => ({
   winstonLog: {
@@ -473,6 +478,98 @@ describe('UserService - Agent Profiles', () => {
       expect(mockUserRepo.create).not.toHaveBeenCalled();
       expect(mockUserRepo.update).not.toHaveBeenCalled();
       expect(mockUserRepo.destroy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('changePassword', () => {
+    it('should successfully update password, increment Token_Version, and return success', async () => {
+      const currentHashed = await bcrypt.hash('OldPassword123', 10);
+      const mockUser = {
+        Id: 'user-uuid-1',
+        User_Id: 'AGENT01',
+        Password: currentHashed,
+        Token_Version: 1,
+        update: jest.fn().mockResolvedValue(true),
+      };
+      mockUserRepo.findOne.mockResolvedValue(mockUser);
+
+      const result = await service.changePassword('user-uuid-1', {
+        current_password: 'OldPassword123',
+        new_password: 'NewPassword456',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.message).toBe('Password changed successfully');
+      expect(mockUser.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          Token_Version: 2,
+          Updated_By: 'AGENT01',
+        }),
+      );
+    });
+
+    it('should throw UnauthorizedException when userId is missing', async () => {
+      await expect(
+        service.changePassword('', {
+          current_password: 'Old',
+          new_password: 'NewPassword123',
+        }),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('should throw NotFoundException when user is not found', async () => {
+      mockUserRepo.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.changePassword('nonexistent-id', {
+          current_password: 'OldPassword123',
+          new_password: 'NewPassword456',
+        }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('should throw BadRequestException when current password does not match', async () => {
+      const currentHashed = await bcrypt.hash('CorrectPassword123', 10);
+      mockUserRepo.findOne.mockResolvedValue({
+        Id: 'user-uuid-1',
+        Password: currentHashed,
+      });
+
+      await expect(
+        service.changePassword('user-uuid-1', {
+          current_password: 'WrongPassword',
+          new_password: 'NewPassword456',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw BadRequestException when new password is the same as current password', async () => {
+      const currentHashed = await bcrypt.hash('SamePassword123', 10);
+      mockUserRepo.findOne.mockResolvedValue({
+        Id: 'user-uuid-1',
+        Password: currentHashed,
+      });
+
+      await expect(
+        service.changePassword('user-uuid-1', {
+          current_password: 'SamePassword123',
+          new_password: 'SamePassword123',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw BadRequestException when new password is less than 6 characters', async () => {
+      mockUserRepo.findOne.mockResolvedValue({
+        Id: 'user-uuid-1',
+        Password: 'hash',
+      });
+
+      await expect(
+        service.changePassword('user-uuid-1', {
+          current_password: 'Old',
+          new_password: '123',
+        }),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 });

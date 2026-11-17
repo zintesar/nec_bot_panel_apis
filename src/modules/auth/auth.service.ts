@@ -1,16 +1,28 @@
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  UnauthorizedException,
+  BadRequestException,
+} from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
+import * as crypto from 'crypto';
 import { JwtService } from '@nestjs/jwt';
 import { Op } from 'sequelize';
-import { UserModel } from '@models/index';
-import { USER_REPOSITORY } from '@config/constants';
+import { UserModel, UserOtpModel, OtpType } from '@models/index';
+import { USER_REPOSITORY, USER_OTP_REPOSITORY } from '@config/constants';
+import { EmailSendService } from '../email-send/email-send.service';
+import { ForgotPasswordDto, VerifyOtpResetPasswordDto } from '../../dto';
+import { winstonLog } from '@config/winstonLog';
 
 @Injectable()
 export class AuthService {
   constructor(
     private readonly jwtService: JwtService,
     @Inject(USER_REPOSITORY) private readonly userRepository: typeof UserModel,
-  ) { }
+    @Inject(USER_OTP_REPOSITORY)
+    private readonly userOtpRepository: typeof UserOtpModel,
+    private readonly emailSendService: EmailSendService,
+  ) {}
 
   // ─── Helpers ──────────────────────────────────────────────────────────────
 
@@ -211,6 +223,236 @@ export class AuthService {
       ...userData,
       token: tokens.access_token,
       ...tokens,
+    };
+  }
+
+  // ─── Password Reset (OTP & Temporary Password) ───────────────────────────
+
+  /**
+   * Generates a high-entropy temporary password containing uppercase,
+   * lowercase, numbers, and special symbols.
+   */
+  private generateSecureTemporaryPassword(length: number = 12): string {
+    const uppercase = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lowercase = 'abcdefghijkmnopqrstuvwxyz';
+    const numbers = '23456789';
+    const special = '!@#$%&*';
+    const allChars = uppercase + lowercase + numbers + special;
+
+    const password: string[] = [
+      uppercase[crypto.randomInt(0, uppercase.length)],
+      lowercase[crypto.randomInt(0, lowercase.length)],
+      numbers[crypto.randomInt(0, numbers.length)],
+      special[crypto.randomInt(0, special.length)],
+    ];
+
+    for (let i = password.length; i < length; i++) {
+      password.push(allChars[crypto.randomInt(0, allChars.length)]);
+    }
+
+    // Fisher-Yates shuffle
+    for (let i = password.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(0, i + 1);
+      [password[i], password[j]] = [password[j], password[i]];
+    }
+
+    return password.join('');
+  }
+
+  /**
+   * 1. Request Password Reset OTP
+   * Validates user existence, enforces cooldown, hashes OTP, and dispatches email.
+   */
+  public async requestPasswordResetOtp(dto: ForgotPasswordDto): Promise<any> {
+    const email = dto.email.trim().toLowerCase();
+
+    // Look up user by email
+    const user = await (this.userRepository as any).findOne({
+      where: { Email: email },
+    });
+
+    // To prevent user enumeration attacks, return a generic success message
+    if (!user) {
+      winstonLog.warn(`Password reset OTP requested for unregistered email: ${email}`);
+      return {
+        success: true,
+        message: 'If an account exists with this email, a verification code has been sent.',
+      };
+    }
+
+    const now = new Date();
+
+    // Rate-limiting check: enforce a 60-second cooldown between requests
+    const recentOtp = await (this.userOtpRepository as any).findOne({
+      where: {
+        Email: email,
+        Type: OtpType.PASSWORD_RESET,
+        Is_Used: false,
+        Created_At: {
+          [Op.gte]: new Date(now.getTime() - 60 * 1000),
+        },
+      },
+    });
+
+    if (recentOtp) {
+      throw new BadRequestException(
+        'A verification code was recently sent. Please wait at least 60 seconds before requesting a new code.',
+      );
+    }
+
+    // Invalidate any previously active unused OTPs for this email
+    await (this.userOtpRepository as any).update(
+      { Is_Used: true, Updated_At: now },
+      {
+        where: {
+          Email: email,
+          Type: OtpType.PASSWORD_RESET,
+          Is_Used: false,
+        },
+      },
+    );
+
+    // Generate cryptographically secure 6-digit numeric OTP (100000 - 999999)
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = await bcrypt.hash(otp, 10);
+    const expiresAt = new Date(now.getTime() + 10 * 60 * 1000); // 10 minutes expiry
+
+    await (this.userOtpRepository as any).create({
+      User_Id: user.Id || user.id,
+      Email: email,
+      Otp_Hash: otpHash,
+      Type: OtpType.PASSWORD_RESET,
+      Attempts: 0,
+      Is_Used: false,
+      Expires_At: expiresAt,
+      Created_At: now,
+      Updated_At: now,
+    });
+
+    // Dispatch verification email
+    await this.emailSendService.sendPasswordResetOtpEmail({
+      to: email,
+      otp,
+      expiryMinutes: 10,
+      name: user.Name,
+    });
+
+    return {
+      success: true,
+      message: 'Verification code sent to your registered email address.',
+    };
+  }
+
+  /**
+   * 2. Verify OTP & Issue Temporary Password
+   * Validates OTP, brute force attempts, generates temporary password,
+   * updates Users table, revokes prior JWT sessions, and emails temporary password.
+   */
+  public async verifyOtpAndGenerateTemporaryPassword(
+    dto: VerifyOtpResetPasswordDto,
+  ): Promise<any> {
+    const email = dto.email.trim().toLowerCase();
+    const inputOtp = (dto.otp || '').trim();
+
+    if (!inputOtp || inputOtp.length !== 6) {
+      throw new BadRequestException('Verification code must be a 6-digit number.');
+    }
+
+    const user = await (this.userRepository as any).findOne({
+      where: { Email: email },
+    });
+
+    if (!user) {
+      throw new BadRequestException('Invalid password reset request.');
+    }
+
+    const now = new Date();
+
+    // Retrieve active OTP record
+    const otpRecord = await (this.userOtpRepository as any).findOne({
+      where: {
+        Email: email,
+        Type: OtpType.PASSWORD_RESET,
+        Is_Used: false,
+      },
+      order: [['Created_At', 'DESC']],
+    });
+
+    if (!otpRecord) {
+      throw new BadRequestException(
+        'No active verification code found. Please request a new code.',
+      );
+    }
+
+    // Check expiration
+    if (new Date(otpRecord.Expires_At).getTime() < now.getTime()) {
+      await otpRecord.update({ Is_Used: true, Updated_At: now });
+      throw new BadRequestException(
+        'Verification code has expired. Please request a new code.',
+      );
+    }
+
+    // Brute force prevention: max 5 attempts
+    if (otpRecord.Attempts >= 5) {
+      await otpRecord.update({ Is_Used: true, Updated_At: now });
+      throw new BadRequestException(
+        'Maximum verification attempts exceeded. Please request a new code.',
+      );
+    }
+
+    // Validate OTP hash
+    const isOtpValid = await bcrypt.compare(inputOtp, otpRecord.Otp_Hash);
+    if (!isOtpValid) {
+      const updatedAttempts = otpRecord.Attempts + 1;
+      await otpRecord.update({
+        Attempts: updatedAttempts,
+        Updated_At: now,
+        Is_Used: updatedAttempts >= 5,
+      });
+
+      const remaining = Math.max(0, 5 - updatedAttempts);
+      throw new BadRequestException(
+        `Invalid verification code.${remaining > 0 ? ` ${remaining} attempt(s) remaining.` : ' Maximum attempts reached. Please request a new code.'}`,
+      );
+    }
+
+    // Invalidate OTP immediately to prevent replay
+    await otpRecord.update({
+      Is_Used: true,
+      Updated_At: now,
+    });
+
+    // Generate high-entropy temporary password
+    const temporaryPassword = this.generateSecureTemporaryPassword(12);
+    const hashedTempPassword = await bcrypt.hash(temporaryPassword, 10);
+
+    // Update user record:
+    // 1. Set new hashed temporary password
+    // 2. Increment Token_Version to revoke existing JWT sessions
+    // 3. Update audit metadata
+    await (this.userRepository as any).update(
+      {
+        Password: hashedTempPassword,
+        Token_Version: (user.Token_Version || 1) + 1,
+        Updated_By: 'system:password-reset',
+        Updated_At: now,
+      },
+      {
+        where: { Id: user.Id || user.id },
+      },
+    );
+
+    // Email the new temporary password to the user
+    await this.emailSendService.sendTemporaryPasswordEmail({
+      to: email,
+      temporaryPassword,
+      name: user.Name,
+    });
+
+    return {
+      success: true,
+      message:
+        'Verification successful. A new temporary password has been sent to your registered email address.',
     };
   }
 }

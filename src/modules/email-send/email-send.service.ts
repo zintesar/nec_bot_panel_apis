@@ -15,6 +15,17 @@ export interface AgentHandoffAlertPayload {
   requestedAt?: Date;
 }
 
+export interface SendEmailOptions {
+  to: string | string[];
+  subject: string;
+  text?: string;
+  html?: string;
+  from?: string;
+  cc?: string | string[];
+  bcc?: string | string[];
+  attachments?: any[];
+}
+
 @Injectable()
 export class EmailSendService implements OnModuleInit {
   private transporter: nodemailer.Transporter;
@@ -27,23 +38,59 @@ export class EmailSendService implements OnModuleInit {
   }
 
   private initTransporter() {
-    // this.transporter = nodemailer.createTransport({
-    //   host: process.env.SMTP_HOST || 'smtp.gmail.com',
-    //   port: Number(process.env.SMTP_PORT) || 465,
-    //   secure: process.env.SMTP_SECURE === 'true' || true,
-    //   auth: {
-    //     user: process.env.SMTP_USER || 'dummy.support@gmail.com',
-    //     pass: process.env.SMTP_PASS || 'dummy_app_password',
-    //   },
-    // });
-
     this.transporter = nodemailer.createTransport({
       service: "gmail",
       auth: {
-        user: "intesarz690@gmail.com@gmail.com",
+        user: "intesarz690@gmail.com",
         pass: "ymbeshcxgaulmwuk", // The 16-character App Password
       },
     });
+  }
+
+  /**
+   * Common email dispatch function.
+   * Handles recipient normalization, default sender, transport delivery,
+   * and centralized logging.
+   *
+   * @param options - Email recipients, subject, body, and optional configs
+   * @returns Nodemailer delivery info, or null if no valid recipients provided
+   */
+  async sendEmail(options: SendEmailOptions): Promise<any> {
+    const {
+      to,
+      subject,
+      text,
+      html,
+      from = process.env.ALERT_EMAIL_FROM || '"NEC Support" <intesarz690@gmail.com>',
+      ...rest
+    } = options;
+
+    const rawRecipients = Array.isArray(to) ? to : [to];
+    const recipients = rawRecipients
+      .map((r) => r?.trim())
+      .filter((r): r is string => Boolean(r && r.length > 0));
+
+    if (recipients.length === 0) {
+      winstonLog.warn(`sendEmail invoked with no valid recipients for subject: "${subject}"`);
+      return null;
+    }
+
+    try {
+      winstonLog.info(`Dispatching email to: ${recipients.join(', ')} | Subject: "${subject}"`);
+      const info = await this.transporter.sendMail({
+        from,
+        to: recipients,
+        subject,
+        text,
+        html,
+        ...rest,
+      });
+      winstonLog.info(`Email successfully dispatched to [${recipients.join(', ')}]. Message ID: ${info?.messageId}`);
+      return info;
+    } catch (err: any) {
+      winstonLog.error(`Failed to send email to [${recipients.join(', ')}]: ${err?.message || err}`);
+      throw err;
+    }
   }
 
   /**
@@ -62,13 +109,6 @@ export class EmailSendService implements OnModuleInit {
       requestedAt = new Date(),
     } = payload;
 
-    if (!recipients || recipients.length === 0) {
-      winstonLog.warn('sendAgentHandoffAlert invoked with no recipients');
-      return null;
-    }
-
-    const fromAddress =
-      process.env.ALERT_EMAIL_FROM || '"NEC Support" <dummy.support@gmail.com>';
     const subject = `[Action Required] Customer Requested Human Support - Session #${activityId}`;
 
     const textContent = `
@@ -108,21 +148,114 @@ Please access the agent dashboard to take over this conversation.
       </div>
     `.trim();
 
-    try {
-      winstonLog.info(`Dispatching agent handoff email alert to: ${recipients.join(', ')}`);
-      const info = await this.transporter.sendMail({
-        from: fromAddress,
-        to: recipients,
-        subject,
-        text: textContent,
-        html: htmlContent,
-      });
-      winstonLog.info(`Agent handoff alert successfully dispatched. Message ID: ${info?.messageId}`);
-      return info;
-    } catch (err: any) {
-      winstonLog.error(`Failed to send agent handoff email alert: ${err?.message || err}`);
-      throw err;
-    }
+    return await this.sendEmail({
+      to: recipients,
+      subject,
+      text: textContent,
+      html: htmlContent,
+    });
+  }
+
+  /**
+   * Dispatches a 6-digit OTP verification email for password reset.
+   */
+  async sendPasswordResetOtpEmail(params: {
+    to: string;
+    otp: string;
+    expiryMinutes?: number;
+    name?: string;
+  }): Promise<any> {
+    const { to, otp, expiryMinutes = 10, name } = params;
+    const subject = `[NEC Support] Password Reset Verification Code`;
+
+    const greeting = name ? `Hello ${name},` : 'Hello,';
+    const textContent = `
+${greeting}
+
+You have requested to reset your password. Use the following verification code to proceed:
+
+Verification Code: ${otp}
+
+This code is valid for ${expiryMinutes} minutes. For security reasons, do NOT share this code with anyone.
+
+If you did not request this, please ignore this email or contact your system administrator immediately.
+    `.trim();
+
+    const htmlContent = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 25px; border: 1px solid #e0e0e0; border-radius: 8px;">
+        <h2 style="color: #2c3e50; margin-top: 0;">🔐 Password Reset Request</h2>
+        <p>${greeting}</p>
+        <p>You recently requested to reset your password for your NEC Bot account. Use the verification code below to verify your request:</p>
+        <div style="background-color: #f4f6f9; padding: 20px; border-radius: 6px; text-align: center; margin: 25px 0;">
+          <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #1a73e8; font-family: monospace;">${otp}</span>
+        </div>
+        <p style="color: #555; font-size: 14px;">
+          ⏳ This verification code is valid for <strong>${expiryMinutes} minutes</strong> and can only be used once.
+        </p>
+        <div style="border-top: 1px solid #eee; margin-top: 25px; padding-top: 15px; font-size: 12px; color: #888;">
+          <p>⚠️ If you did not request a password reset, you can safely ignore this email. Your current password remains secure.</p>
+        </div>
+      </div>
+    `.trim();
+
+    return await this.sendEmail({
+      to,
+      subject,
+      text: textContent,
+      html: htmlContent,
+    });
+  }
+
+  /**
+   * Dispatches an email containing the newly generated temporary password.
+   */
+  async sendTemporaryPasswordEmail(params: {
+    to: string;
+    temporaryPassword: string;
+    name?: string;
+  }): Promise<any> {
+    const { to, temporaryPassword, name } = params;
+    const subject = `[NEC Support] Your New Temporary Password`;
+
+    const greeting = name ? `Hello ${name},` : 'Hello,';
+    const textContent = `
+${greeting}
+
+Your password has been successfully reset. Here is your temporary login password:
+
+Temporary Password: ${temporaryPassword}
+
+Please log in using this temporary password and change your password immediately in your account settings.
+
+For security reasons, your previous sessions have been terminated.
+    `.trim();
+
+    const htmlContent = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 25px; border: 1px solid #e0e0e0; border-radius: 8px;">
+        <h2 style="color: #27ae60; margin-top: 0;">🔑 New Temporary Password</h2>
+        <p>${greeting}</p>
+        <p>Your identity has been verified and a new temporary password has been generated for your account:</p>
+        <div style="background-color: #f9fbf9; border: 1px dashed #27ae60; padding: 18px; border-radius: 6px; text-align: center; margin: 25px 0;">
+          <span style="font-size: 24px; font-weight: bold; color: #2c3e50; font-family: monospace;">${temporaryPassword}</span>
+        </div>
+        <div style="background-color: #fff8e1; border-left: 4px solid #ffb300; padding: 12px 16px; margin: 20px 0; border-radius: 4px;">
+          <strong style="color: #b78103;">Important Security Notice:</strong>
+          <p style="margin: 6px 0 0 0; font-size: 13px; color: #5d4037;">
+            Please log in and <strong>change this password immediately</strong> under your account settings. All previous login sessions have been invalidated for security.
+          </p>
+        </div>
+        <div style="border-top: 1px solid #eee; margin-top: 25px; padding-top: 15px; font-size: 12px; color: #888;">
+          <p>NEC Bot Support Team</p>
+        </div>
+      </div>
+    `.trim();
+
+    return await this.sendEmail({
+      to,
+      subject,
+      text: textContent,
+      html: htmlContent,
+    });
   }
 
   async producerExample() {

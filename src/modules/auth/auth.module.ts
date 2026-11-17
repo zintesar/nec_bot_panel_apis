@@ -9,6 +9,7 @@ import { RefreshTokenStrategy } from './jwt-refresh.strategy';
 import { JwtAuthGuard, JwtRefreshAuthGuard } from './guards';
 import { userProviders } from './user.providers';
 import { DatabaseModule } from '../../config/database/database.module';
+import { EmailSendModule } from '../email-send/email-send.module';
 import { decrypt } from '@helpers/cipher';
 
 const IS_CRD_PLAIN = process.env.IS_CRD_PLAIN === 'true';
@@ -24,6 +25,7 @@ const JWTKEY = IS_CRD_PLAIN
       signOptions: { expiresIn: process.env.TOKEN_EXPIRATION },
     }),
     DatabaseModule,
+    EmailSendModule,
   ],
   providers: [
     AuthService,

@@ -103,4 +103,59 @@ describe('EmailSendService', () => {
       }),
     ).rejects.toThrow('SMTP connection refused');
   });
+
+  it('sendEmail should dispatch email with custom options', async () => {
+    const result = await service.sendEmail({
+      to: 'client@example.com',
+      subject: 'Custom Subject',
+      text: 'Custom Text',
+      html: '<p>Custom HTML</p>',
+    });
+
+    expect(mockSendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: ['client@example.com'],
+        subject: 'Custom Subject',
+        text: 'Custom Text',
+        html: '<p>Custom HTML</p>',
+      }),
+    );
+    expect(result).toEqual({ messageId: 'test-msg-id-123' });
+  });
+
+  it('sendPasswordResetOtpEmail should format OTP and dispatch email', async () => {
+    const result = await service.sendPasswordResetOtpEmail({
+      to: 'user@example.com',
+      otp: '654321',
+      name: 'Agent Cooper',
+    });
+
+    expect(mockSendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: ['user@example.com'],
+        subject: expect.stringContaining('Verification Code'),
+        text: expect.stringContaining('654321'),
+        html: expect.stringContaining('654321'),
+      }),
+    );
+    expect(result).toEqual({ messageId: 'test-msg-id-123' });
+  });
+
+  it('sendTemporaryPasswordEmail should format password and dispatch email', async () => {
+    const result = await service.sendTemporaryPasswordEmail({
+      to: 'user@example.com',
+      temporaryPassword: 'TempPass@1234',
+      name: 'Agent Cooper',
+    });
+
+    expect(mockSendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: ['user@example.com'],
+        subject: expect.stringContaining('Temporary Password'),
+        text: expect.stringContaining('TempPass@1234'),
+        html: expect.stringContaining('TempPass@1234'),
+      }),
+    );
+    expect(result).toEqual({ messageId: 'test-msg-id-123' });
+  });
 });
