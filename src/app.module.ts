@@ -18,6 +18,8 @@ import { UserTypeModule } from './modules/user-type/user-type.module';
 import { ChatActivityModule } from './modules/chat-activity/chat-activity.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { CustomerModule } from './modules/customer/customer.module';
+import { WebPushModule } from './modules/web-push/web-push.module';
+import { ApiLoggerModule } from './modules/api-logger/api-logger.module';
 
 @Module({
   imports: [
@@ -32,6 +34,8 @@ import { CustomerModule } from './modules/customer/customer.module';
     ChatActivityModule,
     DashboardModule,
     CustomerModule,
+    WebPushModule,
+    ApiLoggerModule,
   ],
   controllers: [],
   providers: [...interceptorProviders],

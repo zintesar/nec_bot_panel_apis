@@ -37,6 +37,7 @@ import {
 } from './whatsapp-webhook.util';
 import { ChatBotService } from './chat-bot.service';
 import { EmailSendService } from '../email-send/email-send.service';
+import { WebPushService } from '../web-push/web-push.service';
 
 @Injectable()
 export class ChatActivityService {
@@ -47,6 +48,7 @@ export class ChatActivityService {
         @Inject(CUSTOMER_REPOSITORY) private readonly customerRepository: typeof CustomerModel,
         private readonly chatBotService: ChatBotService,
         private readonly emailSendService: EmailSendService,
+        private readonly webPushService: WebPushService,
     ) { }
 
     /**
@@ -159,6 +161,7 @@ export class ChatActivityService {
                 Type: msg.type || 'text',
                 Content: msg.body,
                 Message_Id: msg.messageId,
+                User_type: 'customer',
             };
 
             const chat = await this.chatRepository.create(chatEntry);
@@ -172,6 +175,33 @@ export class ChatActivityService {
                 return {
                     incomingChat: chat,
                 };
+            }
+
+            // Dispatch push notification to assigned agent if chat is already under human takeover
+            if (chatActivity.Status === ChatActivityStatus.HUMAN_ACTIVE) {
+                try {
+                    const targetAgentIds = chatActivity.Agent_Id ? [chatActivity.Agent_Id] : null;
+                    const customerDisplayName = customer.Name || customerPhone;
+                    const truncatedBody = msg.body
+                        ? (msg.body.length > 120 ? `${msg.body.substring(0, 117)}...` : msg.body)
+                        : 'New customer message received.';
+
+                    this.webPushService.sendPushNotificationToAgents(targetAgentIds, {
+                        title: `💬 New message from ${customerDisplayName}`,
+                        body: truncatedBody,
+                        tag: `chat-${chatActivity.Activity_Id || newActivityId}`,
+                        data: {
+                            url: `/chat/${chatActivity.Activity_Id || newActivityId}`,
+                            activityId: chatActivity.Activity_Id || newActivityId,
+                            customerName: customerDisplayName,
+                            customerPhone,
+                        },
+                    }).catch((pushErr) => {
+                        winstonLog.error(`Background push notification error for active chat: ${pushErr?.message || pushErr}`);
+                    });
+                } catch (pushErr: any) {
+                    winstonLog.error(`Error initiating push notification for active human chat: ${pushErr?.message || pushErr}`);
+                }
             }
 
             // -------------------------------------------------------------------------
@@ -277,11 +307,12 @@ export class ChatActivityService {
                     Type: 'text',
                     Content: botAnswer,
                     Message_Id: botMessageId,
+                    User_type: 'bot',
                 };
 
                 botChat = await this.chatRepository.create(botChatEntry);
                 winstonLog.info(`Saved bot answer chat entry [${botChatEntry.Id}] for session [${botPayload.session_id}]`);
-            } 
+            }
 
             // -------------------------------------------------------------------------
             // STEP 9: Assemble and return message processing result
@@ -336,6 +367,10 @@ export class ChatActivityService {
                 .map((a) => a.Email?.trim())
                 .filter((email): email is string => Boolean(email && email.length > 0));
 
+            const agentIds = agents
+                .map((a) => a.Id)
+                .filter((id): id is string => Boolean(id));
+
             if (agentEmails.length > 0) {
                 const fullMessage = alertReason
                     ? `${customerMessage}\n\n[Alert: ${alertReason}]`
@@ -353,6 +388,32 @@ export class ChatActivityService {
                 });
             } else {
                 winstonLog.warn(`No agents with valid email addresses found to receive handoff alert for activity [${activityId}]`);
+            }
+
+            // Dispatch Web Push Notification to human agents
+            try {
+                const customerDisplayName = customerName || customerPhone;
+                const truncatedBody = customerMessage
+                    ? (customerMessage.length > 120 ? `${customerMessage.substring(0, 117)}...` : customerMessage)
+                    : 'A customer requires human agent assistance.';
+
+                await this.webPushService.sendPushNotificationToAgents(
+                    agentIds.length > 0 ? agentIds : null,
+                    {
+                        title: `🚨 Human Support Requested: ${customerDisplayName}`,
+                        body: truncatedBody,
+                        tag: `handoff-${activityId}`,
+                        data: {
+                            url: `/chat/${activityId}`,
+                            activityId,
+                            customerName: customerDisplayName,
+                            customerPhone,
+                            timestamp: new Date().toISOString(),
+                        },
+                    },
+                );
+            } catch (pushErr: any) {
+                winstonLog.error(`Error sending push notification for activity [${activityId}]: ${pushErr?.message || pushErr}`);
             }
         } catch (emailErr: any) {
             winstonLog.error(`Error notifying agents for activity [${activityId}]: ${emailErr?.message || emailErr}`);
@@ -935,6 +996,7 @@ export class ChatActivityService {
                     Type: 'text',
                     Content: textBody,
                     Message_Id: sentMessageId,
+                    User_type: userRole
                 };
 
                 await this.chatRepository.create(chatEntry);

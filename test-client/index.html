@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>NEC Push Notification Tester</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 40px; max-width: 650px; margin: auto; background: #fdfdfd; color: #333; }
+    h2 { margin-top: 0; color: #1a1a1a; }
+    textarea, pre { width: 100%; box-sizing: border-box; font-family: monospace; font-size: 13px; }
+    button { background: #0066cc; color: #fff; border: none; border-radius: 6px; padding: 12px 22px; font-size: 15px; font-weight: 600; cursor: pointer; transition: background 0.2s; }
+    button:hover { background: #0052a3; }
+    button:disabled { background: #bbb; cursor: not-allowed; }
+    .btn-send { background: #28a745; margin-top: 15px; }
+    .btn-send:hover { background: #218838; }
+    .card { background: #f8f9fa; border: 1px solid #e2e8f0; border-radius: 8px; padding: 18px; margin-top: 20px; }
+    #status { font-weight: 600; margin-top: 15px; line-height: 1.5; }
+    .step-badge { display: inline-block; background: #0066cc; color: white; border-radius: 50%; width: 22px; height: 22px; text-align: center; line-height: 22px; font-size: 12px; margin-right: 6px; }
+  </style>
+</head>
+<body>
+  <h2>🔔 NEC Bot Push Notification Tester</h2>
+  <p style="color: #666;">Test browser push notifications without needing a frontend React setup.</p>
+
+  <div class="card">
+    <label><strong>Agent JWT Token (Optional):</strong></label><br>
+    <small style="color: #888;">Leave empty to test as anonymous subscriber, or paste your agent token to test with your user ID.</small><br>
+    <textarea id="token" rows="2" style="margin-top: 6px;" placeholder="Optional: Bearer JWT token"></textarea>
+    <br><br>
+    <button id="subBtn"><span class="step-badge">1</span> Enable & Subscribe to Push</button>
+  </div>
+
+  <p id="status"></p>
+
+  <div id="testActionCard" class="card" style="display: none; background: #f0fdf4; border-color: #bbf7d0;">
+    <h3 style="margin-top: 0; color: #166534;">🎉 Subscription Active!</h3>
+    <p style="color: #15803d; margin-bottom: 12px;">Your browser is now registered with the backend push service. Click below to trigger a test notification:</p>
+    <button id="sendBtn" class="btn-send"><span class="step-badge" style="background: #166534;">2</span> 🚀 Send Test Notification Now</button>
+    <p id="sendResult" style="font-weight: 600; margin-top: 10px;"></p>
+  </div>
+
+  <div id="resultBox" class="card" style="display: none;">
+    <h4 style="margin-top: 0;">Subscription Payload Details:</h4>
+    <pre id="subOutput" style="background: #1e1e1e; color: #d4d4d4; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 12px;"></pre>
+  </div>
+
+  <script>
+    const BACKEND_URL = 'http://localhost:5001/nbapi';
+
+    function urlBase64ToUint8Array(base64String) {
+      if (!base64String || typeof base64String !== 'string') {
+        throw new Error('VAPID public key must be a valid non-empty string');
+      }
+      const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+      const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+      const rawData = window.atob(base64);
+      return Uint8Array.from([...rawData].map(char => char.charCodeAt(0)));
+    }
+
+    document.getElementById('subBtn').onclick = async () => {
+      const token = document.getElementById('token').value.trim();
+      const status = document.getElementById('status');
+      const testActionCard = document.getElementById('testActionCard');
+      const resultBox = document.getElementById('resultBox');
+      const subOutput = document.getElementById('subOutput');
+
+      try {
+        status.style.color = '#333';
+        status.innerText = '1/4: Requesting notification permission...';
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') {
+          status.style.color = '#c00';
+          status.innerText = '❌ Permission denied. Please allow notifications in your browser settings (click the lock icon next to the URL).';
+          return;
+        }
+
+        // 1. Register Service Worker
+        status.innerText = '2/4: Registering service worker (sw.js)...';
+        const reg = await navigator.serviceWorker.register('./sw.js');
+        await navigator.serviceWorker.ready;
+
+        // 2. Fetch VAPID Public Key from backend
+        status.innerText = '3/4: Fetching VAPID public key from backend...';
+        const keyRes = await fetch(`${BACKEND_URL}/notification/v1/vapid-public-key`);
+        const keyData = await keyRes.json();
+        const publicKey = keyData.payload?.publicKey || keyData.publicKey;
+
+        if (!publicKey) {
+          throw new Error('Failed to retrieve VAPID public key from backend: ' + JSON.stringify(keyData));
+        }
+
+        // 3. Subscribe with browser's PushManager
+        status.innerText = '4/4: Subscribing with browser PushManager...';
+        const subscription = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(publicKey),
+        });
+
+        // Use native toJSON() which produces exact base64url keys
+        const subJson = subscription.toJSON();
+
+        // 4. Send subscription to Backend API
+        const endpoint = token ? `${BACKEND_URL}/notification/v1/subscribe` : `${BACKEND_URL}/notification/v1/test-subscribe`;
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) {
+          headers['Authorization'] = `Bearer ${token}`;
+        }
+
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            endpoint: subJson.endpoint,
+            keys: {
+              p256dh: subJson.keys.p256dh,
+              auth: subJson.keys.auth,
+            },
+            userAgent: navigator.userAgent,
+          }),
+        });
+
+        const result = await res.json();
+        if (!res.ok || result.issuccess === false) {
+          throw new Error(result.message || (result.errors ? JSON.stringify(result.errors) : 'Subscription API failed'));
+        }
+
+        status.style.color = '#15803d';
+        status.innerText = '✅ Subscribed successfully! Ready to test.';
+        
+        testActionCard.style.display = 'block';
+        resultBox.style.display = 'block';
+        subOutput.innerText = JSON.stringify(subJson, null, 2);
+      } catch (err) {
+        status.style.color = '#c00';
+        status.innerText = '❌ Error: ' + err.message;
+        console.error(err);
+      }
+    };
+
+    // Trigger test push from backend
+    document.getElementById('sendBtn').onclick = async () => {
+      const sendResult = document.getElementById('sendResult');
+      sendResult.style.color = '#333';
+      sendResult.innerText = 'Dispatching test notification via backend...';
+
+      try {
+        const res = await fetch(`${BACKEND_URL}/notification/v1/test-broadcast`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: '🚨 NEC Support Alert',
+            body: 'Customer +1 (631) 555-1234 requested human agent assistance!',
+            url: '/chat/sample-session',
+          }),
+        });
+
+        const data = await res.json();
+        sendResult.style.color = '#15803d';
+        sendResult.innerText = '✅ Push notification dispatched! Check your screen for the popup alert.';
+      } catch (err) {
+        sendResult.style.color = '#c00';
+        sendResult.innerText = '❌ Error sending push: ' + err.message;
+      }
+    };
+  </script>
+</body>
+</html>

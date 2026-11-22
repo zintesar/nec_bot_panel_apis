@@ -21,7 +21,8 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "test:push-client": "node test-client/server.js"
   },
   "dependencies": {
     "@nestjs/axios": "3.0.0",
@@ -58,6 +59,7 @@
     "sequelize-typescript": "^2.1.5",
     "swagger-ui-express": "^5.0.0",
     "tedious": "^18.2.0",
+    "web-push": "^3.6.7",
     "winston": "^3.11.0",
     "winston-daily-rotate-file": "^4.7.1",
     "winston-transport-sequelize": "^4.0.10"
@@ -74,6 +76,7 @@
     "@types/passport-local": "^1.0.36",
     "@types/sequelize": "^4.28.16",
     "@types/supertest": "^2.0.14",
+    "@types/web-push": "^3.6.4",
     "@typescript-eslint/eslint-plugin": "^6.8.0",
     "@typescript-eslint/parser": "^6.8.0",
     "eslint": "^8.51.0",

@@ -122,6 +122,14 @@ export class BotLoginDto {
   @IsOptional()
   @IsString()
   readonly password?: string;
+
+  @ApiPropertyOptional({
+    description: 'Chatbot bearer token to store directly in Redis for 1 day',
+    example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...',
+  })
+  @IsOptional()
+  @IsString()
+  readonly token?: string;
 }
 
 export class ForgotPasswordDto {

@@ -3,6 +3,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ChatActivityService } from './chat-activity.service';
 import { ChatBotService } from './chat-bot.service';
 import { EmailSendService } from '../email-send/email-send.service';
+import { WebPushService } from '../web-push/web-push.service';
 import { CHAT_ACTIVITY_REPOSITORY, CHAT_REPOSITORY, CUSTOMER_REPOSITORY, USER_REPOSITORY } from '@config/constants';
 import axios from 'axios';
 
@@ -50,6 +51,13 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
     sendAgentHandoffAlert: jest.fn(),
   };
 
+  const mockWebPushService = {
+    sendPushNotificationToAgents: jest.fn().mockResolvedValue({ sent: 1, failed: 0 }),
+    subscribe: jest.fn().mockResolvedValue({ success: true, message: 'Subscribed' }),
+    unsubscribe: jest.fn().mockResolvedValue({ success: true, message: 'Unsubscribed' }),
+    getVapidPublicKey: jest.fn().mockReturnValue({ publicKey: 'mock_key' }),
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
     process.env.WHATSAPP_ACCESS_TOKEN = 'test_token';
@@ -81,6 +89,10 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         {
           provide: EmailSendService,
           useValue: mockEmailSendService,
+        },
+        {
+          provide: WebPushService,
+          useValue: mockWebPushService,
         },
       ],
     }).compile();
@@ -479,6 +491,18 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
           },
         }),
       );
+
+      // Verify push notification dispatched to agents
+      expect(mockWebPushService.sendPushNotificationToAgents).toHaveBeenCalledWith(
+        ['agent-1', 'agent-2'],
+        expect.objectContaining({
+          title: expect.stringContaining('Human Support Requested'),
+          data: expect.objectContaining({
+            activityId: 'act-uuid-100',
+            customerPhone: '16315551234',
+          }),
+        }),
+      );
     });
 
     it('should save bot answer in chat and NOT trigger email handoff when human_support is false', async () => {
@@ -599,6 +623,17 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
           recipients: ['agent1@nec.com'],
           activityId: 'act-uuid-400',
           customerMessage: expect.stringContaining('WhatsApp outbound message failed after 3 retry attempts'),
+        }),
+      );
+
+      // Verify push notification dispatched to agents
+      expect(mockWebPushService.sendPushNotificationToAgents).toHaveBeenCalledWith(
+        ['agent-1'],
+        expect.objectContaining({
+          title: expect.stringContaining('Human Support Requested'),
+          data: expect.objectContaining({
+            activityId: 'act-uuid-400',
+          }),
         }),
       );
     });

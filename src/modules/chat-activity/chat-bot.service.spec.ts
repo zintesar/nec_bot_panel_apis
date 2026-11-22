@@ -1,5 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ChatBotService } from './chat-bot.service';
+import {
+  ChatBotService,
+  CHATBOT_REDIS_TOKEN_KEY,
+  CHATBOT_TOKEN_TTL_SECONDS,
+} from './chat-bot.service';
+import { REDIS_CONNECTION } from '@config/constants';
 import axios from 'axios';
 
 jest.mock('axios');
@@ -16,6 +21,12 @@ const mockedAxios = axios as jest.Mocked<typeof axios>;
 describe('ChatBotService', () => {
   let service: ChatBotService;
 
+  const mockRedisClient = {
+    get: jest.fn(),
+    setEx: jest.fn(),
+    del: jest.fn(),
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
     (ChatBotService as any).tokenCache = null;
@@ -24,7 +35,13 @@ describe('ChatBotService', () => {
     process.env.CHATBOT_PASSWORD = '6sZzS0ICpguS0yvGlh1JwUCL';
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [ChatBotService],
+      providers: [
+        ChatBotService,
+        {
+          provide: REDIS_CONNECTION,
+          useValue: mockRedisClient,
+        },
+      ],
     }).compile();
 
     service = module.get<ChatBotService>(ChatBotService);
@@ -35,7 +52,7 @@ describe('ChatBotService', () => {
   });
 
   describe('botLogin', () => {
-    it('should authenticate against {CHATBOT_BASE_URL}/login with credentials and cache the token', async () => {
+    it('should authenticate against {CHATBOT_BASE_URL}/login and save the token in Redis for 1 day (86400s)', async () => {
       const mockLoginResponse = {
         token: 'mock-jwt-token-xyz',
         token_type: 'Bearer',
@@ -60,16 +77,50 @@ describe('ChatBotService', () => {
         }),
       );
 
+      // Verify token saved in Redis for 1 day (86400 seconds)
+      expect(mockRedisClient.setEx).toHaveBeenCalledWith(
+        CHATBOT_REDIS_TOKEN_KEY,
+        CHATBOT_TOKEN_TTL_SECONDS,
+        JSON.stringify({
+          token: 'mock-jwt-token-xyz',
+          token_type: 'Bearer',
+        }),
+      );
+
       expect(result).toEqual({
         token: 'mock-jwt-token-xyz',
         token_type: 'Bearer',
         expires_in: 86400,
       });
 
-      // Verify token cache was set
+      // Verify in-memory cache was also set
       const cached = (ChatBotService as any).tokenCache;
       expect(cached).toBeDefined();
       expect(cached.token).toBe('mock-jwt-token-xyz');
+    });
+
+    it('should directly save a given token in Redis for 1 day when token is provided in credentials', async () => {
+      const result = await service.botLogin({
+        token: 'direct-provided-jwt-token',
+      });
+
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+
+      // Verify saved in Redis for 1 day
+      expect(mockRedisClient.setEx).toHaveBeenCalledWith(
+        CHATBOT_REDIS_TOKEN_KEY,
+        CHATBOT_TOKEN_TTL_SECONDS,
+        JSON.stringify({
+          token: 'direct-provided-jwt-token',
+          token_type: 'Bearer',
+        }),
+      );
+
+      expect(result).toEqual({
+        token: 'direct-provided-jwt-token',
+        token_type: 'Bearer',
+        expires_in: 86400,
+      });
     });
 
     it('should support custom credentials passed via argument', async () => {
@@ -91,6 +142,14 @@ describe('ChatBotService', () => {
         },
         expect.any(Object),
       );
+      expect(mockRedisClient.setEx).toHaveBeenCalledWith(
+        CHATBOT_REDIS_TOKEN_KEY,
+        CHATBOT_TOKEN_TTL_SECONDS,
+        JSON.stringify({
+          token: 'custom-token',
+          token_type: 'Bearer',
+        }),
+      );
       expect(result.token).toBe('custom-token');
     });
 
@@ -101,54 +160,73 @@ describe('ChatBotService', () => {
     });
   });
 
-  describe('getValidToken', () => {
-    it('should reuse cached token if still valid', async () => {
-      (ChatBotService as any).tokenCache = {
-        token: 'existing-valid-token',
-        token_type: 'Bearer',
-        expires_in: 86400,
-        expires_at: Date.now() + 100000,
-      };
+  describe('getValidToken & Redis pulling', () => {
+    it('should pull token from Redis when present without calling login endpoint', async () => {
+      mockRedisClient.get.mockResolvedValueOnce(
+        JSON.stringify({
+          token: 'redis-cached-token-123',
+          token_type: 'Bearer',
+        }),
+      );
 
       const result = await service.getValidToken();
 
-      expect(result.token).toBe('existing-valid-token');
+      expect(mockRedisClient.get).toHaveBeenCalledWith(CHATBOT_REDIS_TOKEN_KEY);
+      expect(result.token).toBe('redis-cached-token-123');
+      expect(result.tokenType).toBe('Bearer');
       expect(mockedAxios.post).not.toHaveBeenCalled();
     });
 
-    it('should re-authenticate if cached token is expired or missing', async () => {
-      (ChatBotService as any).tokenCache = {
-        token: 'old-expired-token',
-        token_type: 'Bearer',
-        expires_in: 86400,
-        expires_at: Date.now() - 5000,
-      };
+    it('should pull raw string token from Redis if stored without JSON wrapper', async () => {
+      mockRedisClient.get.mockResolvedValueOnce('raw-redis-jwt-token');
+
+      const result = await service.getValidToken();
+
+      expect(mockRedisClient.get).toHaveBeenCalledWith(CHATBOT_REDIS_TOKEN_KEY);
+      expect(result.token).toBe('raw-redis-jwt-token');
+      expect(result.tokenType).toBe('Bearer');
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+    });
+
+    it('should perform login and store in Redis when Redis has no token', async () => {
+      mockRedisClient.get.mockResolvedValueOnce(null);
 
       mockedAxios.post.mockResolvedValueOnce({
         status: 200,
-        data: { token: 'new-token', token_type: 'Bearer', expires_in: 86400 },
+        data: { token: 'new-login-token', token_type: 'Bearer', expires_in: 86400 },
       } as any);
 
       const result = await service.getValidToken();
 
-      expect(result.token).toBe('new-token');
+      expect(mockRedisClient.get).toHaveBeenCalledWith(CHATBOT_REDIS_TOKEN_KEY);
       expect(mockedAxios.post).toHaveBeenCalledWith(
         'https://api.necbot.com/login',
         expect.any(Object),
         expect.any(Object),
       );
+      expect(mockRedisClient.setEx).toHaveBeenCalledWith(
+        CHATBOT_REDIS_TOKEN_KEY,
+        CHATBOT_TOKEN_TTL_SECONDS,
+        JSON.stringify({
+          token: 'new-login-token',
+          token_type: 'Bearer',
+        }),
+      );
+      expect(result.token).toBe('new-login-token');
     });
   });
 
   describe('callBotApi', () => {
-    it('should automatically obtain/use bearer token in callBotApi and match request/response contract', async () => {
-      // 1. Mock login call
-      mockedAxios.post.mockResolvedValueOnce({
-        status: 200,
-        data: { token: 'bearer-jwt-123', token_type: 'Bearer', expires_in: 86400 },
-      } as any);
+    it('should pull token from Redis and attach to Authorization header when calling bot chat API', async () => {
+      // 1. Mock Redis returning valid token
+      mockRedisClient.get.mockResolvedValueOnce(
+        JSON.stringify({
+          token: 'redis-token-abc',
+          token_type: 'Bearer',
+        }),
+      );
 
-      // 2. Mock callBotApi call matching user specification
+      // 2. Mock bot chat API reply
       const mockPayload = {
         message: 'customer text here',
         session_id: 'your-conversation-id',
@@ -159,16 +237,6 @@ describe('ChatBotService', () => {
         answer: 'text to send to the customer on WhatsApp',
         confidence: 90,
         session_id: 'your-conversation-id',
-        awaiting_app_link_reply: false,
-        awaiting_rate_reply: false,
-        awaiting_txn_reply: false,
-        language: 'en',
-        speech_locale: 'en-GB',
-        faq_id: null,
-        intent: null,
-        decision_source: 'csv',
-        detected_language: null,
-        whatsapp_url: null,
       };
       mockedAxios.post.mockResolvedValueOnce({
         status: 200,
@@ -177,22 +245,17 @@ describe('ChatBotService', () => {
 
       const result = await service.callBotApi(mockPayload);
 
-      // Verify login call happened
-      expect(mockedAxios.post).toHaveBeenNthCalledWith(
-        1,
-        'https://api.necbot.com/login',
-        expect.any(Object),
-        expect.any(Object),
-      );
+      // Verify token was pulled from Redis
+      expect(mockRedisClient.get).toHaveBeenCalledWith(CHATBOT_REDIS_TOKEN_KEY);
 
-      // Verify message call included Authorization header with bearer token and payload
-      expect(mockedAxios.post).toHaveBeenNthCalledWith(
-        2,
-        'https://api.necbot.com/message',
+      // Verify no login was needed
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      expect(mockedAxios.post).toHaveBeenCalledWith(
+        'https://api.necbot.com/chat',
         mockPayload,
         expect.objectContaining({
           headers: expect.objectContaining({
-            Authorization: 'Bearer bearer-jwt-123',
+            Authorization: 'Bearer redis-token-abc',
             'Content-Type': 'application/json',
           }),
         }),
@@ -201,61 +264,27 @@ describe('ChatBotService', () => {
       expect(result).toEqual(mockBotReply);
     });
 
-    it('should support sendMessageToBot convenience helper', async () => {
-      (ChatBotService as any).tokenCache = {
-        token: 'cached-token',
-        token_type: 'Bearer',
-        expires_in: 86400,
-        expires_at: Date.now() + 100000,
-      };
-
-      const mockBotReply = {
-        success: true,
-        answer: 'text to send to the customer on WhatsApp',
-        confidence: 90,
-        session_id: 'conv-123',
-      };
-
-      mockedAxios.post.mockResolvedValueOnce({
-        status: 200,
-        data: mockBotReply,
-      } as any);
-
-      const result = await service.sendMessageToBot('Hello', 'conv-123', 'en');
-
-      expect(mockedAxios.post).toHaveBeenCalledWith(
-        'https://api.necbot.com/message',
-        {
-          message: 'Hello',
-          session_id: 'conv-123',
-          language: 'en',
-        },
-        expect.any(Object),
+    it('should delete token from Redis and re-login on 401 Unauthorized', async () => {
+      // 1. Redis has stale token
+      mockRedisClient.get.mockResolvedValueOnce(
+        JSON.stringify({
+          token: 'stale-token',
+          token_type: 'Bearer',
+        }),
       );
-      expect(result).toEqual(mockBotReply);
-    });
 
-    it('should retry once on 401 Unauthorized by clearing token, re-logging in, and retrying', async () => {
-      // Pre-seed cached token
-      (ChatBotService as any).tokenCache = {
-        token: 'stale-token',
-        token_type: 'Bearer',
-        expires_in: 86400,
-        expires_at: Date.now() + 50000,
-      };
-
-      // 1. First bot call returns 401
+      // 2. First callBotApi returns 401
       const error401: any = new Error('Unauthorized');
       error401.response = { status: 401 };
       mockedAxios.post.mockRejectedValueOnce(error401);
 
-      // 2. Re-login call succeeds with new token
+      // 3. Re-login call succeeds with fresh token
       mockedAxios.post.mockResolvedValueOnce({
         status: 200,
         data: { token: 'fresh-token-456', token_type: 'Bearer', expires_in: 86400 },
       } as any);
 
-      // 3. Retry bot call succeeds
+      // 4. Retry bot chat call succeeds
       mockedAxios.post.mockResolvedValueOnce({
         status: 200,
         data: { success: true },
@@ -265,6 +294,19 @@ describe('ChatBotService', () => {
         message: 'hello',
         session_id: 'sess-1',
       });
+
+      // Verify token deleted from Redis on 401
+      expect(mockRedisClient.del).toHaveBeenCalledWith(CHATBOT_REDIS_TOKEN_KEY);
+
+      // Verify new token saved to Redis
+      expect(mockRedisClient.setEx).toHaveBeenCalledWith(
+        CHATBOT_REDIS_TOKEN_KEY,
+        CHATBOT_TOKEN_TTL_SECONDS,
+        JSON.stringify({
+          token: 'fresh-token-456',
+          token_type: 'Bearer',
+        }),
+      );
 
       expect(result).toEqual({ success: true });
       expect(mockedAxios.post).toHaveBeenCalledTimes(3);

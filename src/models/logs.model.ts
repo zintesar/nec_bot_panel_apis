@@ -1,6 +1,6 @@
 import { Table, Column, Model, DataType } from 'sequelize-typescript';
 
-@Table({ tableName: 'logs' })
+@Table({ tableName: 'logs', timestamps: false })
 export class LogModel extends Model {
   @Column({
     type: DataType.BIGINT,

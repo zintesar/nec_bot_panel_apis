@@ -4,9 +4,11 @@ import { ChatActivityService } from './chat-activity.service';
 import { ChatBotService } from './chat-bot.service';
 import { chatActivityProviders } from './chat-activity.providers';
 import { EmailSendModule } from '../email-send/email-send.module';
+import { WebPushModule } from '../web-push/web-push.module';
+import { RedisModule } from '../../config/redis/redis.module';
 
 @Module({
-  imports: [EmailSendModule],
+  imports: [EmailSendModule, WebPushModule, RedisModule],
   controllers: [ChatActivityController],
   providers: [ChatActivityService, ChatBotService, ...chatActivityProviders],
   exports: [ChatActivityService, ChatBotService],

@@ -68,6 +68,13 @@ export class ChatModel extends Model {
     field: 'Message_Id',
   })
   Message_Id: string;
+
+  @Column({
+    type: DataType.TEXT,
+    allowNull: true,
+    field: 'User_type',
+  })
+  User_type: string;
 }
 
 export { ChatModel as Chat };

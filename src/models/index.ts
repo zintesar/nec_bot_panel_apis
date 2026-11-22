@@ -6,4 +6,5 @@ export * from './user-type.model';
 export * from './chat.model';
 export * from './customer.model';
 export * from './user-otp.model';
+export * from './push-subscription.model';
 
