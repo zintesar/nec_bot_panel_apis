@@ -85,6 +85,22 @@ export class ChatActivityModel extends Model {
   })
   Human_Takeover_At: Date;
 
+  @Column({
+    type: DataType.FLOAT,
+    defaultValue: 0,
+    allowNull: true,
+    field: 'Total_Cost_Usd',
+  })
+  Total_Cost_Usd: number;
+
+  @Column({
+    type: DataType.INTEGER,
+    defaultValue: 0,
+    allowNull: true,
+    field: 'Total_Tokens',
+  })
+  Total_Tokens: number;
+
   @HasMany(() => ChatModel, {
     sourceKey: 'Activity_Id',
     foreignKey: 'Activity_Id',

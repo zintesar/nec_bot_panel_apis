@@ -31,6 +31,7 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
     create: jest.fn(),
     findAll: jest.fn(),
     count: jest.fn(),
+    increment: jest.fn(),
   };
 
   const mockChatRepo = {
@@ -271,7 +272,11 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
 
       expect(result.botChat).toBeDefined();
       expect(result.botChat.Content).toBe('Hello Alice, how can I help you today?');
-      expect(result.botResponse).toEqual(mockBotReply);
+      expect(result.botResponse).toEqual({
+        ...mockBotReply,
+        total_cost_usd: null,
+        total_tokens: null,
+      });
     });
 
     it('should ignore message echoes and not trigger bot or outbound send', async () => {
@@ -441,7 +446,7 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
       timestamp: '1699999999',
     };
 
-    it('should stay silent on WhatsApp, set status to 3, and email agents when human_support is true', async () => {
+    it('should send WhatsApp reply, set status to 3, and email agents when human_support is true', async () => {
       mockCustomerRepo.findOne.mockResolvedValueOnce(mockCustomer);
 
       const mockChatActivity = {
@@ -466,13 +471,22 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         { Id: 'agent-2', Name: 'Support Agent 2', Email: 'agent2@nec.com' },
       ]);
 
-      const sendWhatsAppSpy = jest.spyOn(service, 'sendWhatsAppTextMessage');
+      const sendWhatsAppSpy = jest
+        .spyOn(service, 'sendWhatsAppTextMessage')
+        .mockResolvedValueOnce({ success: true, data: { messageId: 'wa-handoff-1' } } as any);
 
       const result = await service.processWhatsAppTextMessage(mockMessage as any);
 
-      // Verify WhatsApp reply was completely suppressed
-      expect(sendWhatsAppSpy).not.toHaveBeenCalled();
-      expect(result.sentWhatsAppMessage).toBeNull();
+      // Verify WhatsApp reply was also sent
+      expect(sendWhatsAppSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          whatsapp_number: '16315551234',
+          text: 'Transferring you to a human agent.',
+          chat_activity_id: 'act-uuid-100',
+        }),
+        expect.any(Object),
+      );
+      expect(result.sentWhatsAppMessage).toEqual({ success: true, data: { messageId: 'wa-handoff-1' } });
 
       // Verify status updated to 3 (HUMAN_ACTIVE) and saved
       expect(mockChatActivity.Status).toBe(3);
@@ -571,12 +585,16 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         new Error('SMTP connection error'),
       );
 
+      jest
+        .spyOn(service, 'sendWhatsAppTextMessage')
+        .mockResolvedValueOnce({ success: true, data: { messageId: 'wa-handoff-2' } } as any);
+
       const result = await service.processWhatsAppTextMessage(mockMessage as any);
 
       // Processing should succeed despite email delivery error
       expect(mockChatActivity.Status).toBe(3);
       expect(mockChatActivity.save).toHaveBeenCalled();
-      expect(result.sentWhatsAppMessage).toBeNull();
+      expect(result.sentWhatsAppMessage).toEqual({ success: true, data: { messageId: 'wa-handoff-2' } });
     });
 
     it('should retry WhatsApp send 3 times on failure and notify agents if all attempts fail', async () => {
@@ -675,6 +693,128 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
       expect(mockChatActivity.Status).toBe(2);
       expect(mockEmailSendService.sendAgentHandoffAlert).not.toHaveBeenCalled();
       expect(result.sentWhatsAppMessage).toBeDefined();
+    });
+  });
+
+  describe('Redis customer & session cache', () => {
+    it('should skip customer and chatActivity DB lookups on Redis cache hit', async () => {
+      const mockRedis = {
+        get: jest.fn().mockResolvedValueOnce(
+          JSON.stringify({
+            customerId: 'cust-cached-1',
+            customerName: 'Cached User',
+            customerPhone: '+15550001111',
+            customerWaId: 15550001111,
+            activityId: 'act-cached-1',
+            status: 2,
+            agentId: null,
+          }),
+        ),
+        setEx: jest.fn().mockResolvedValue('OK'),
+        del: jest.fn().mockResolvedValue(1),
+      };
+
+      const cachedService = new ChatActivityService(
+        { ...mockChatActivityRepo, update: jest.fn() } as any,
+        mockChatRepo as any,
+        mockUserRepo as any,
+        mockCustomerRepo as any,
+        mockChatBotService as any,
+        mockEmailSendService as any,
+        mockWebPushService as any,
+        mockRedis,
+      );
+
+      mockChatRepo.create.mockImplementation((entry) =>
+        Promise.resolve({ Id: entry.Id || 'chat-id', ...entry }),
+      );
+      mockChatBotService.callBotApi.mockResolvedValueOnce({
+        success: true,
+        answer: 'Cached session reply',
+        human_support: false,
+      });
+      jest
+        .spyOn(cachedService, 'sendWhatsAppTextMessage')
+        .mockResolvedValueOnce({ success: true, data: { messageId: 'wa-1' } } as any);
+
+      await cachedService.processWhatsAppTextMessage({
+        sender: '+15550001111',
+        body: 'hello',
+        messageId: 'msg-cache-hit',
+        timestamp: '1700000000',
+        type: 'text',
+      } as any);
+
+      expect(mockRedis.get).toHaveBeenCalledWith('wa_session:15550001111');
+      expect(mockCustomerRepo.findOne).not.toHaveBeenCalled();
+      expect(mockChatActivityRepo.findOne).not.toHaveBeenCalled();
+    });
+
+    it('should populate Redis cache on miss and invalidate on human escalation', async () => {
+      const mockRedis = {
+        get: jest
+          .fn()
+          .mockResolvedValueOnce(null) // initial session lookup miss
+          .mockResolvedValueOnce('wa_session:15550002222'), // index lookup during invalidation
+        setEx: jest.fn().mockResolvedValue('OK'),
+        del: jest.fn().mockResolvedValue(1),
+      };
+
+      const cachedService = new ChatActivityService(
+        { ...mockChatActivityRepo, update: jest.fn() } as any,
+        mockChatRepo as any,
+        mockUserRepo as any,
+        mockCustomerRepo as any,
+        mockChatBotService as any,
+        mockEmailSendService as any,
+        mockWebPushService as any,
+        mockRedis,
+      );
+
+      mockCustomerRepo.findOne.mockResolvedValueOnce({
+        Id: 'cust-miss-1',
+        Name: 'Miss User',
+        Phone_Number: '+15550002222',
+        WhatsApp_Id: 15550002222,
+      });
+      const mockActivity = {
+        Activity_Id: 'act-miss-1',
+        Customer_Id: 'cust-miss-1',
+        Agent_Id: null,
+        Status: 2,
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockChatActivityRepo.findOne.mockResolvedValueOnce(mockActivity);
+      mockChatRepo.create.mockImplementation((entry) =>
+        Promise.resolve({ Id: entry.Id || 'chat-id', ...entry }),
+      );
+      mockChatBotService.callBotApi.mockResolvedValueOnce({
+        success: true,
+        answer: 'Connecting you to an agent',
+        human_support: true,
+      });
+      mockUserRepo.findAll.mockResolvedValueOnce([]);
+
+      await cachedService.processWhatsAppTextMessage({
+        sender: '+15550002222',
+        body: 'agent please',
+        messageId: 'msg-cache-miss',
+        timestamp: '1700000000',
+        type: 'text',
+      } as any);
+
+      expect(mockRedis.setEx).toHaveBeenCalledWith(
+        'wa_session:15550002222',
+        3600,
+        expect.any(String),
+      );
+      expect(mockRedis.setEx).toHaveBeenCalledWith(
+        'wa_activity_key:act-miss-1',
+        3600,
+        'wa_session:15550002222',
+      );
+      expect(mockRedis.del).toHaveBeenCalledWith('wa_session:15550002222');
+      expect(mockRedis.del).toHaveBeenCalledWith('wa_activity_key:act-miss-1');
     });
   });
 });

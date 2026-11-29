@@ -39,6 +39,8 @@ export interface BotMessageResponse {
     detected_language?: string | null;
     whatsapp_url?: string | null;
     human_support?: boolean | null;
+    total_cost_usd?: number | null;
+    total_tokens?: number | null;
     [key: string]: any;
 }
 

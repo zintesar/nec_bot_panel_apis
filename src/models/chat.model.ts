@@ -75,6 +75,20 @@ export class ChatModel extends Model {
     field: 'User_type',
   })
   User_type: string;
+
+  @Column({
+    type: DataType.FLOAT,
+    allowNull: true,
+    field: 'Total_Cost_Usd',
+  })
+  Total_Cost_Usd: number;
+
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+    field: 'Total_Tokens',
+  })
+  Total_Tokens: number;
 }
 
 export { ChatModel as Chat };

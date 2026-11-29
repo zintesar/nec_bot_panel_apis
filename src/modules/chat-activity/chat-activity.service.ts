@@ -2,6 +2,7 @@ import {
     CHAT_ACTIVITY_REPOSITORY,
     CHAT_REPOSITORY,
     CUSTOMER_REPOSITORY,
+    REDIS_CONNECTION,
     USER_REPOSITORY,
 } from '@config/constants';
 import {
@@ -14,6 +15,7 @@ import {
 import {
     Injectable,
     Inject,
+    Optional,
     BadRequestException,
     NotFoundException,
     ForbiddenException,
@@ -39,6 +41,20 @@ import { ChatBotService } from './chat-bot.service';
 import { EmailSendService } from '../email-send/email-send.service';
 import { WebPushService } from '../web-push/web-push.service';
 
+export const WHATSAPP_SESSION_CACHE_PREFIX = 'wa_session:';
+export const WHATSAPP_ACTIVITY_INDEX_PREFIX = 'wa_activity_key:';
+export const WHATSAPP_SESSION_CACHE_TTL_SECONDS = 3600; // 1 hour
+
+interface CachedWhatsAppSession {
+    customerId: string;
+    customerName: string;
+    customerPhone: string;
+    customerWaId: number;
+    activityId: string;
+    status: number;
+    agentId: string | null;
+}
+
 @Injectable()
 export class ChatActivityService {
     constructor(
@@ -49,7 +65,193 @@ export class ChatActivityService {
         private readonly chatBotService: ChatBotService,
         private readonly emailSendService: EmailSendService,
         private readonly webPushService: WebPushService,
+        @Optional() @Inject(REDIS_CONNECTION) private readonly redisClient?: any,
     ) { }
+
+    /**
+     * Builds the Redis cache key for a WhatsApp customer session using normalized digits.
+     */
+    private buildSessionCacheKey(customerPhone: string, cleanDigits: string): string {
+        return `${WHATSAPP_SESSION_CACHE_PREFIX}${cleanDigits || customerPhone}`;
+    }
+
+    /**
+     * Reads and parses a cached customer + chat activity session from Redis.
+     * Returns null on cache miss, invalid JSON, or Redis failure.
+     */
+    private async getCachedSession(cacheKey: string): Promise<CachedWhatsAppSession | null> {
+        if (!this.redisClient) return null;
+        try {
+            const raw = await this.redisClient.get(cacheKey);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (parsed?.customerId && parsed?.activityId) {
+                return parsed as CachedWhatsAppSession;
+            }
+        } catch (err: any) {
+            winstonLog.warn(`Redis session cache read failed for ${cacheKey}: ${err?.message || err}`);
+        }
+        return null;
+    }
+
+    /**
+     * Stores the customer + chat activity session in Redis along with an activityId reverse-index key.
+     */
+    private async setCachedSession(cacheKey: string, session: CachedWhatsAppSession): Promise<void> {
+        if (!this.redisClient) return;
+        try {
+            await this.redisClient.setEx(
+                cacheKey,
+                WHATSAPP_SESSION_CACHE_TTL_SECONDS,
+                JSON.stringify(session),
+            );
+            await this.redisClient.setEx(
+                `${WHATSAPP_ACTIVITY_INDEX_PREFIX}${session.activityId}`,
+                WHATSAPP_SESSION_CACHE_TTL_SECONDS,
+                cacheKey,
+            );
+        } catch (err: any) {
+            winstonLog.warn(`Redis session cache write failed for ${cacheKey}: ${err?.message || err}`);
+        }
+    }
+
+    /**
+     * Evicts a cached session and its reverse-index key when chat status or agent assignment changes.
+     */
+    private async invalidateSessionCacheByActivityId(activityId: string): Promise<void> {
+        if (!this.redisClient || !activityId) return;
+        try {
+            const indexKey = `${WHATSAPP_ACTIVITY_INDEX_PREFIX}${activityId}`;
+            const sessionKey = await this.redisClient.get(indexKey);
+            if (sessionKey) {
+                await this.redisClient.del(sessionKey);
+            }
+            await this.redisClient.del(indexKey);
+        } catch (err: any) {
+            winstonLog.warn(`Redis session cache invalidation failed for activity ${activityId}: ${err?.message || err}`);
+        }
+    }
+
+    /**
+     * Resolves the customer and active chat session from Redis first, falling back to DB on miss.
+     * Transitions WAITING sessions to AI_ACTIVE and caches newly resolved sessions in Redis.
+     */
+    private async resolveCustomerAndSession(
+        customerInfo: { phone_number: string; name: string; wa_id: number },
+        cleanDigits: string,
+    ): Promise<{ customer: any; chatActivity: any; activityId: string }> {
+        const cacheKey = this.buildSessionCacheKey(customerInfo.phone_number, cleanDigits);
+        const cached = await this.getCachedSession(cacheKey);
+
+        if (cached) {
+            const customer = {
+                Id: cached.customerId,
+                Name: cached.customerName,
+                Phone_Number: cached.customerPhone,
+                WhatsApp_Id: cached.customerWaId,
+            };
+            const chatActivity = {
+                Activity_Id: cached.activityId,
+                Customer_Id: cached.customerId,
+                Agent_Id: cached.agentId,
+                Status: cached.status,
+            };
+
+            if (chatActivity.Status === ChatActivityStatus.WAITING) {
+                chatActivity.Status = ChatActivityStatus.AI_ACTIVE;
+                await this.chatActivityRepository.update(
+                    { Status: ChatActivityStatus.AI_ACTIVE },
+                    { where: { Activity_Id: chatActivity.Activity_Id } },
+                );
+                await this.setCachedSession(cacheKey, { ...cached, status: ChatActivityStatus.AI_ACTIVE });
+            }
+
+            return { customer, chatActivity, activityId: cached.customerId };
+        }
+
+        const customer = await this.findOrCreateCustomer(customerInfo, cleanDigits);
+        const chatActivity = await this.findOrCreateChatActivity(customer.Id);
+        const activityId = chatActivity.Activity_Id || customer.Id;
+
+        await this.setCachedSession(cacheKey, {
+            customerId: customer.Id,
+            customerName: customer.Name || customerInfo.name,
+            customerPhone: customer.Phone_Number || customerInfo.phone_number,
+            customerWaId: customer.WhatsApp_Id ?? customerInfo.wa_id,
+            activityId,
+            status: chatActivity.Status ?? ChatActivityStatus.AI_ACTIVE,
+            agentId: chatActivity.Agent_Id ?? null,
+        });
+
+        return { customer, chatActivity, activityId: customer.Id };
+    }
+
+    /**
+     * Looks up an existing customer by WhatsApp ID or phone number variants, creating one if absent.
+     */
+    private async findOrCreateCustomer(
+        customerInfo: { phone_number: string; name: string; wa_id: number },
+        cleanDigits: string,
+    ): Promise<any> {
+        const whereCustomer: any[] = [];
+        if (customerInfo.wa_id > 0) {
+            whereCustomer.push({ WhatsApp_Id: customerInfo.wa_id });
+        }
+        if (customerInfo.phone_number) {
+            whereCustomer.push({ Phone_Number: customerInfo.phone_number });
+        }
+        if (cleanDigits && cleanDigits !== customerInfo.phone_number) {
+            whereCustomer.push({ Phone_Number: cleanDigits }, { Phone_Number: `+${cleanDigits}` });
+        }
+
+        const existing = await this.customerRepository.findOne({
+            where: {
+                [Op.or]: whereCustomer.length > 0 ? whereCustomer : [{ Phone_Number: customerInfo.phone_number }],
+            },
+        });
+        if (existing) {
+            return existing;
+        }
+
+        const created = await this.customerRepository.create({
+            Id: randomUUID(),
+            Name: customerInfo.name,
+            WhatsApp_Id: customerInfo.wa_id,
+            Phone_Number: customerInfo.phone_number,
+        });
+        winstonLog.info(`Created new customer profile for WhatsApp ID: ${customerInfo.wa_id}`);
+        return created;
+    }
+
+    /**
+     * Finds the latest chat activity for a customer or creates a new AI_ACTIVE session.
+     * Promotes WAITING sessions to AI_ACTIVE when a new message arrives.
+     */
+    private async findOrCreateChatActivity(customerId: string): Promise<any> {
+        const existing = await this.chatActivityRepository.findOne({
+            where: { Customer_Id: customerId },
+            order: [['Started_At', 'DESC']],
+        });
+
+        if (!existing) {
+            const created = await this.chatActivityRepository.create({
+                Activity_Id: customerId,
+                Customer_Id: customerId,
+                Status: ChatActivityStatus.AI_ACTIVE,
+                Started_At: new Date(),
+                Human_Takeover_At: null,
+            });
+            winstonLog.info(`Created new chat activity session: ${customerId}`);
+            return created;
+        }
+
+        if (existing.Status === ChatActivityStatus.WAITING) {
+            existing.Status = ChatActivityStatus.AI_ACTIVE;
+            await existing.save();
+        }
+
+        return existing;
+    }
 
     /**
      * Processes an individual inbound WhatsApp text message received via Meta webhook:
@@ -63,7 +265,8 @@ export class ChatActivityService {
      * @returns Processing summary containing saved chat, bot response, and outbound delivery info
      */
     async processWhatsAppTextMessage(msg: ExtractedWhatsAppMessage): Promise<any> {
-
+        const timerLabel = `processWhatsAppTextMessage:${msg.messageId || randomUUID()}`;
+        console.time(timerLabel);
         try {
             // -------------------------------------------------------------------------
             // STEP 1: Normalize customer telephone number and extract metadata
@@ -82,65 +285,10 @@ export class ChatActivityService {
             winstonLog.info(`WhatsApp input [${msg.messageId}] (${detectedLang || 'default'}): ${msg.body}`);
 
             // -------------------------------------------------------------------------
-            // STEP 2: Retrieve existing customer or register new customer profile
+            // STEP 2 & 3: Resolve Customer & Active Session (Redis cache -> DB fallback)
             // -------------------------------------------------------------------------
-            const whereCustomer: any[] = [];
-            if (customerInfo.wa_id > 0) {
-                whereCustomer.push({ WhatsApp_Id: customerInfo.wa_id });
-            }
-            if (customerInfo.phone_number) {
-                whereCustomer.push({ Phone_Number: customerInfo.phone_number });
-            }
-            if (cleanDigits && cleanDigits !== customerInfo.phone_number) {
-                whereCustomer.push({ Phone_Number: cleanDigits });
-                whereCustomer.push({ Phone_Number: `+${cleanDigits}` });
-            }
-
-            let customer = await this.customerRepository.findOne({
-                where: {
-                    [Op.or]: whereCustomer.length > 0 ? whereCustomer : [{ Phone_Number: customerPhone }],
-                },
-            });
-
-            if (!customer) {
-                customer = await this.customerRepository.create({
-                    Id: randomUUID(),
-                    Name: customerInfo.name,
-                    WhatsApp_Id: customerInfo.wa_id,
-                    Phone_Number: customerInfo.phone_number,
-                });
-                winstonLog.info(`Created new customer profile for WhatsApp ID: ${customerInfo.wa_id}`);
-            }
-
-            const customerId = customer.Id;
-            // const newActivityId = randomUUID();
-            const newActivityId = customerId
-
-
-            // -------------------------------------------------------------------------
-            // STEP 3: Find or initialize active conversation session (ChatActivity)
-            // -------------------------------------------------------------------------
-            let chatActivity = await this.chatActivityRepository.findOne({
-                where: {
-                    Customer_Id: customerId,
-                },
-                order: [['Started_At', 'DESC']],
-            });
-
-            if (!chatActivity) {
-                chatActivity = await this.chatActivityRepository.create({
-                    Activity_Id: newActivityId,
-                    Customer_Id: customerId,
-                    Status: ChatActivityStatus.AI_ACTIVE,
-                    Started_At: new Date(),
-                    Human_Takeover_At: null,
-                });
-                winstonLog.info(`Created new chat activity session: ${newActivityId}`);
-            } else if (chatActivity.Status === ChatActivityStatus.WAITING) {
-                // If chat was in WAITING state, activate AI processing
-                chatActivity.Status = ChatActivityStatus.AI_ACTIVE;
-                await chatActivity.save();
-            }
+            const { customer, chatActivity, activityId: newActivityId } =
+                await this.resolveCustomerAndSession(customerInfo, cleanDigits);
 
             // -------------------------------------------------------------------------
             // STEP 4: Record inbound WhatsApp message into the Chats repository
@@ -236,9 +384,7 @@ export class ChatActivityService {
             // const isHumanRequired = true;
 
             if (isHumanRequired) {
-                // Human support requested: Remain completely silent on WhatsApp,
-                // set chat activity status to HUMAN_ACTIVE (3), and email agents.
-                winstonLog.info(`Human support requested for session [${chatActivity.Activity_Id || newActivityId}]. Suppressing WhatsApp reply.`);
+                winstonLog.info(`Human support requested for session [${chatActivity.Activity_Id || newActivityId}]. Escalating to human agents.`);
                 await this.escalateToHumanAgents({
                     chatActivity,
                     customerName: customer.Name,
@@ -246,7 +392,9 @@ export class ChatActivityService {
                     activityId: chatActivity.Activity_Id || newActivityId,
                     customerMessage: msg.body,
                 });
-            } else if (botAnswer) {
+            }
+
+            if (botAnswer) {
                 const MAX_RETRIES = 3;
                 let sendSuccess = false;
                 let lastSendError: any = null;
@@ -276,8 +424,8 @@ export class ChatActivityService {
                     }
                 }
 
-                // If all retry attempts failed, escalate to human support and email agents to respond manually
-                if (!sendSuccess) {
+                // If all retry attempts failed (and not already escalated), escalate to human support
+                if (!sendSuccess && !isHumanRequired) {
                     winstonLog.warn(`WhatsApp delivery to ${customerPhone} failed after ${MAX_RETRIES} attempts. Escalating to human agents.`);
                     await this.escalateToHumanAgents({
                         chatActivity,
@@ -288,44 +436,63 @@ export class ChatActivityService {
                         alertReason: `WhatsApp outbound message failed after ${MAX_RETRIES} retry attempts (Last Error: ${lastSendError?.message || lastSendError}). Please respond to the customer manually.`,
                     });
                 }
-            } else {
+            } else if (!isHumanRequired) {
                 winstonLog.warn(`ChatBot API did not return an answer for session [${botPayload.session_id}]`);
             }
 
             // -------------------------------------------------------------------------
-            // STEP 8: Record bot answer into the Chats repository (after WhatsApp message send)
+            // STEP 8: Record bot answer and usage metrics (Chats + Chat_Activity)
             // -------------------------------------------------------------------------
+            const totalCostUsd = botResponse?.total_cost_usd ?? botResponse?.data?.total_cost_usd ?? null;
+            const totalTokens = botResponse?.total_tokens ?? botResponse?.data?.total_tokens ?? null;
+            const activityId = chatActivity.Activity_Id || newActivityId;
+
             let botChat: any = null;
             if (botAnswer) {
-                const botMessageId = sentWhatsAppMessage?.data?.messageId || randomUUID();
                 const botChatEntry = {
                     Id: randomUUID(),
-                    Activity_Id: chatActivity.Activity_Id || newActivityId,
+                    Activity_Id: activityId,
                     From: toStr || process.env.WHATSAPP_PHONE_NUMBER_ID || 'bot',
                     To: customerPhone,
                     Timestamp: new Date(),
                     Type: 'text',
                     Content: botAnswer,
-                    Message_Id: botMessageId,
+                    Message_Id: sentWhatsAppMessage?.data?.messageId || randomUUID(),
                     User_type: 'bot',
+                    Total_Cost_Usd: totalCostUsd,
+                    Total_Tokens: totalTokens,
                 };
 
                 botChat = await this.chatRepository.create(botChatEntry);
                 winstonLog.info(`Saved bot answer chat entry [${botChatEntry.Id}] for session [${botPayload.session_id}]`);
             }
 
+            if (typeof totalCostUsd === 'number' || typeof totalTokens === 'number') {
+                await this.chatActivityRepository.increment(
+                    { Total_Cost_Usd: totalCostUsd || 0, Total_Tokens: totalTokens || 0 },
+                    { where: { Activity_Id: activityId } },
+                );
+            }
+
             // -------------------------------------------------------------------------
             // STEP 9: Assemble and return message processing result
             // -------------------------------------------------------------------------
+            const formattedBotResponse =
+                botResponse && typeof botResponse === 'object'
+                    ? { ...botResponse, total_cost_usd: totalCostUsd, total_tokens: totalTokens }
+                    : botResponse;
+
             return {
                 incomingChat: chat,
                 botChat,
-                botResponse,
+                botResponse: formattedBotResponse,
                 sentWhatsAppMessage,
             };
         } catch (error) {
             winstonLog.error(`error in processing message : ${error?.message || error}`);
             throw new BadRequestException(error);
+        } finally {
+            console.timeEnd(timerLabel);
         }
     }
 
@@ -346,9 +513,18 @@ export class ChatActivityService {
     }): Promise<void> {
         const { chatActivity, customerName, customerPhone, activityId, customerMessage, alertReason } = params;
 
+        const takeoverAt = new Date();
         chatActivity.Status = ChatActivityStatus.HUMAN_ACTIVE;
-        chatActivity.Human_Takeover_At = new Date();
-        await chatActivity.save();
+        chatActivity.Human_Takeover_At = takeoverAt;
+        if (typeof chatActivity.save === 'function') {
+            await chatActivity.save();
+        } else {
+            await this.chatActivityRepository.update(
+                { Status: ChatActivityStatus.HUMAN_ACTIVE, Human_Takeover_At: takeoverAt },
+                { where: { Activity_Id: activityId } },
+            );
+        }
+        await this.invalidateSessionCacheByActivityId(activityId);
 
         try {
             const agents = await this.userRepository.findAll({
@@ -713,6 +889,7 @@ export class ChatActivityService {
             chatActivity.Status = 3;
             chatActivity.Human_Takeover_At = new Date();
             await chatActivity.save();
+            await this.invalidateSessionCacheByActivityId(chatActivity.Activity_Id);
 
             // Step 6: Return assignment confirmation
             return {
@@ -774,6 +951,7 @@ export class ChatActivityService {
             chatActivity.Agent_Id = null;
             chatActivity.Status = 2;
             await chatActivity.save();
+            await this.invalidateSessionCacheByActivityId(chatActivity.Activity_Id);
 
             // Step 5: Return release confirmation
             return {
@@ -899,9 +1077,14 @@ export class ChatActivityService {
         // -------------------------------------------------------------------------
         // STEP 5: Validate Meta WhatsApp Cloud API credentials from environment
         // -------------------------------------------------------------------------
-        const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID || '';
-        const accessToken = process.env.WHATSAPP_ACCESS_TOKEN || process.env.WHATSAPP_TOKEN || '';
-        const apiVersion = process.env.WHATSAPP_API_VERSION || 'v21.0';
+        const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+        let accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || process.env.WHATSAPP_TOKEN || '').trim();
+        // Strip accidental leading backslashes, quotes, spaces, or repeated "Bearer " prefix
+        accessToken = accessToken.replace(/^[\\"'`\s]+|[\\"'`\s]+$/g, '');
+        if (accessToken.toLowerCase().startsWith('bearer ')) {
+            accessToken = accessToken.slice(7).trim();
+        }
+        const apiVersion = (process.env.WHATSAPP_API_VERSION || 'v21.0').trim();
 
         // if (!accessToken) {
         //     throw new BadRequestException('WHATSAPP_ACCESS_TOKEN is not configured in environment variables');

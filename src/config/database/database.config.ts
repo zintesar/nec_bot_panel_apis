@@ -73,12 +73,12 @@ const sequelizeLogging: SequelizeLoggingFunction = (
   }
   const log = getLogger();
   if (log && typeof log.log === 'function') {
-    log.log(
-      'info',
-      '%o',
-      { message: JSON.stringify(sql), transactionid_for_log: transactionid },
-      { label: 'Db-Log', transactionid_for_log: transactionid },
-    );
+    // log.log(
+    //   'info',
+    //   '%o',
+    //   { message: JSON.stringify(sql), transactionid_for_log: transactionid },
+    //   { label: 'Db-Log', transactionid_for_log: transactionid },
+    // );
   }
 };
 
