@@ -277,7 +277,8 @@ export class ChatBotService {
      */
     async callBotApi(data: BotMessageRequest | any, options?: any): Promise<BotMessageResponse | any> {
         // Step 1: Resolve target bot endpoint URL and request headers
-        const url = process.env.CALL_BOT_API_URL || `${this.getBaseUrl()}/chat`;
+        const url = `${this.getBaseUrl()}/chat`;
+        console.log("🚀 ~ ChatBotService ~ callBotApi ~ url:", url)
         const headers: Record<string, string> = {
             'Content-Type': 'application/json',
             ...(options?.headers || {}),

@@ -38,8 +38,14 @@ async function bootstrap() {
 
   app.use(localize);
 
-  //handle browser cros..
-  app.enableCors();
+  // //handle browser cros..
+  // app.enableCors();
+
+  // Execute CORS first, explicitly allow your frontend address
+  app.enableCors({
+    origin: true, // Or fill in the specific frontend domain, e.g., 'http://localhost:5173'
+    credentials: true,
+  });
 
   // handle all user input validation globally
 

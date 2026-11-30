@@ -817,4 +817,42 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
       expect(mockRedis.del).toHaveBeenCalledWith('wa_activity_key:act-miss-1');
     });
   });
+
+  describe('processWhatsAppTextMessage - skip bot for HUMAN_ACTIVE and RESOLVED', () => {
+    it.each([
+      { label: 'HUMAN_ACTIVE (3)', status: 3, expectPush: true },
+      { label: 'RESOLVED (1)', status: 1, expectPush: false },
+    ])('should save incoming chat and skip callBotApi when status is $label', async ({ status, expectPush }) => {
+      mockCustomerRepo.findOne.mockResolvedValueOnce({
+        Id: 'cust-skip-1',
+        Name: 'Skip User',
+        Phone_Number: '16315559999',
+        WhatsApp_Id: 16315559999,
+      });
+      mockChatActivityRepo.findOne.mockResolvedValueOnce({
+        Activity_Id: 'act-skip-1',
+        Customer_Id: 'cust-skip-1',
+        Agent_Id: 'agent-1',
+        Status: status,
+      });
+      mockChatRepo.create.mockResolvedValueOnce({ Id: 'chat-skip-1' });
+
+      const result = await service.processWhatsAppTextMessage({
+        sender: '16315559999',
+        body: 'Hello again',
+        messageId: `msg-skip-${status}`,
+        timestamp: '1700000000',
+        type: 'text',
+      } as any);
+
+      expect(mockChatRepo.create).toHaveBeenCalledTimes(1);
+      expect(mockChatBotService.callBotApi).not.toHaveBeenCalled();
+      expect(result).toEqual({ incomingChat: { Id: 'chat-skip-1' } });
+      if (expectPush) {
+        expect(mockWebPushService.sendPushNotificationToAgents).toHaveBeenCalled();
+      } else {
+        expect(mockWebPushService.sendPushNotificationToAgents).not.toHaveBeenCalled();
+      }
+    });
+  });
 });
