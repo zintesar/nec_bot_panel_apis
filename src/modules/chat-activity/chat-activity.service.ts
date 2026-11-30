@@ -16,12 +16,15 @@ import {
     Injectable,
     Inject,
     Optional,
+    MessageEvent,
     BadRequestException,
     NotFoundException,
     ForbiddenException,
     UnauthorizedException,
     HttpException,
 } from '@nestjs/common';
+import { Observable, Subject, interval, merge } from 'rxjs';
+import { filter, map } from 'rxjs/operators';
 import {
     AssignAgentDto,
     SendWhatsAppTextMessageDto,
@@ -59,6 +62,12 @@ interface CachedWhatsAppSession {
 
 @Injectable()
 export class ChatActivityService {
+    private readonly chatEvents$ = new Subject<{
+        activityId: string;
+        type: string;
+        data: any;
+    }>();
+
     constructor(
         @Inject(CHAT_ACTIVITY_REPOSITORY) private readonly chatActivityRepository: typeof ChatActivityModel,
         @Inject(CHAT_REPOSITORY) private readonly chatRepository: typeof ChatModel,
@@ -72,6 +81,41 @@ export class ChatActivityService {
         if (axios?.defaults && !axios.defaults.httpsAgent) {
             axios.defaults.httpsAgent = new https.Agent({ keepAlive: true });
         }
+    }
+
+    /**
+     * Emits a real-time chat event to any SSE subscribers listening on the given activityId.
+     */
+    emitChatEvent(activityId: string, type: string, data: any): void {
+        if (!activityId) return;
+        this.chatEvents$.next({ activityId, type, data });
+    }
+
+    /**
+     * Returns an SSE Observable stream of new messages for a chat activity,
+     * paired with a 25s heartbeat to keep proxies/browsers from closing idle connections.
+     */
+    getChatStream(activityId: string): Observable<MessageEvent> {
+        const messages$ = this.chatEvents$.pipe(
+            filter((event) => event.activityId === activityId),
+            map(
+                (event): MessageEvent => ({
+                    type: event.type,
+                    data: event.data,
+                }),
+            ),
+        );
+
+        const heartbeat$ = interval(25000).pipe(
+            map(
+                (): MessageEvent => ({
+                    type: 'heartbeat',
+                    data: { ts: Date.now() },
+                }),
+            ),
+        );
+
+        return merge(messages$, heartbeat$);
     }
 
     /**
@@ -339,6 +383,7 @@ export class ChatActivityService {
 
             if (msg.isEcho) {
                 const chat = await this.chatRepository.create(chatEntry);
+                this.emitChatEvent(chatEntry.Activity_Id, 'new_message', chat);
                 winstonLog.info(`Skipping bot trigger for outgoing echo message: ${msg.messageId}`);
                 return { incomingChat: chat };
             }
@@ -372,6 +417,7 @@ export class ChatActivityService {
                 chatActivity.Status === ChatActivityStatus.RESOLVED
             ) {
                 const chat = await this.chatRepository.create(chatEntry);
+                this.emitChatEvent(chatEntry.Activity_Id, 'new_message', chat);
                 winstonLog.info(
                     `Skipping ChatBot API for message [${msg.messageId}] because session [${chatActivity.Activity_Id || newActivityId}] is in status [${chatActivity.Status}]`,
                 );
@@ -396,6 +442,7 @@ export class ChatActivityService {
                 }),
             ]);
             winstonLog.info(`Saved WhatsApp incoming chat entry: ${msg.messageId}`);
+            this.emitChatEvent(chatEntry.Activity_Id, 'new_message', chat);
 
             // Extract the 'answer' text returned by chatbot
             const botAnswer = botResponse?.answer || botResponse?.data?.answer || (typeof botResponse === 'string' ? botResponse : null);
@@ -510,6 +557,9 @@ export class ChatActivityService {
 
             if (botChatEntry) {
                 winstonLog.info(`Saved bot answer chat entry [${botChatEntry.Id}] for session [${botPayload.session_id}]`);
+                if (botChat) {
+                    this.emitChatEvent(activityId, 'new_message', botChat);
+                }
             }
 
             // -------------------------------------------------------------------------
@@ -801,6 +851,7 @@ export class ChatActivityService {
                     {
                         model: this.chatRepository,
                         as: 'chats',
+                        separate: true,
                         order: [['Timestamp', 'ASC']],
                     },
                     {
@@ -1226,7 +1277,8 @@ export class ChatActivityService {
                     User_type: userRole
                 };
 
-                await this.chatRepository.create(chatEntry);
+                const savedChat = await this.chatRepository.create(chatEntry);
+                this.emitChatEvent(chatEntry.Activity_Id, 'new_message', savedChat);
                 winstonLog.info(`Saved sent WhatsApp message entry [${sentMessageId}] to Chats table`);
             } catch (dbError: any) {
                 winstonLog.warn(`Message sent to Meta successfully, but failed saving chat entry: ${dbError?.message || dbError}`);

@@ -121,6 +121,9 @@ export class ErrorsInterceptor implements NestInterceptor {
 @Injectable()
 export class TransformInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
+    if (Reflect.getMetadata('__sse__', context.getHandler())) {
+      return next.handle();
+    }
     const req = context.switchToHttp().getRequest();
     return next.handle().pipe(
       map((data) => {
@@ -138,6 +141,9 @@ export class TransformInterceptor implements NestInterceptor {
 @Injectable()
 export class TimeoutInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
+    if (Reflect.getMetadata('__sse__', context.getHandler())) {
+      return next.handle();
+    }
     return next.handle().pipe(
       timeout(50000),
       catchError((err) => {

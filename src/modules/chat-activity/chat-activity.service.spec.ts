@@ -855,4 +855,22 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
       }
     });
   });
+
+  describe('SSE real-time chat stream', () => {
+    it('should emit new_message events only for the matching activityId', () => {
+      const received: any[] = [];
+      const sub = service.getChatStream('act-sse-1').subscribe((ev) => received.push(ev));
+
+      service.emitChatEvent('act-sse-1', 'new_message', { Id: 'm1', Content: 'Hi' });
+      service.emitChatEvent('act-other', 'new_message', { Id: 'm2', Content: 'Ignore' });
+      service.emitChatEvent('act-sse-1', 'new_message', { Id: 'm3', Content: 'Bot reply' });
+
+      sub.unsubscribe();
+
+      expect(received).toEqual([
+        { type: 'new_message', data: { Id: 'm1', Content: 'Hi' } },
+        { type: 'new_message', data: { Id: 'm3', Content: 'Bot reply' } },
+      ]);
+    });
+  });
 });

@@ -2,6 +2,7 @@ import {
     Controller,
     Post,
     Get,
+    Sse,
     Body,
     Req,
     Res,
@@ -10,9 +11,14 @@ import {
     Query,
     Param,
     UseGuards,
+    Optional,
+    MessageEvent,
     BadRequestException,
+    UnauthorizedException,
     HttpStatus,
 } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Observable } from 'rxjs';
 import { ApiTags } from '@nestjs/swagger';
 import { Response, Request as ExpressRequest } from 'express';
 import { winstonLog } from '@config/winstonLog';
@@ -45,7 +51,10 @@ import {
 @ApiTags('Chat Activity')
 @Controller('chat-activity')
 export class ChatActivityController {
-    constructor(private readonly chatActivityService: ChatActivityService) { }
+    constructor(
+        private readonly chatActivityService: ChatActivityService,
+        @Optional() private readonly jwtService?: JwtService,
+    ) { }
 
     private readonly verifyToken = 'qwer';
     private readonly seenMessages = new SeenMessageIds();
@@ -133,6 +142,45 @@ export class ChatActivityController {
         @Query('status') status: string = '',
     ): Promise<any> {
         return await this.chatActivityService.getChatList(page, limit, status);
+    }
+
+    /**
+     * GET /chat-activity/v1/stream/:id
+     * Server-Sent Events (SSE) stream pushing new messages for a chat activity in real time.
+     * Supports JWT via Authorization Bearer header or ?token=<jwt> query parameter (for EventSource).
+     */
+    @Sse('v1/stream/:id')
+    async streamChat(
+        @Param('id') id: string,
+        @Query('token') queryToken: string,
+        @Headers('authorization') authHeader: string,
+        @Res({ passthrough: true }) res: Response,
+    ): Promise<Observable<MessageEvent>> {
+        if (!id) {
+            throw new BadRequestException('Chat activity ID is required');
+        }
+
+        const bearerToken = authHeader?.startsWith('Bearer ')
+            ? authHeader.slice(7).trim()
+            : '';
+        const token = bearerToken || queryToken?.trim();
+
+        if (!token || !this.jwtService) {
+            throw new UnauthorizedException('Authentication token is required');
+        }
+
+        let user: any;
+        try {
+            user = await this.jwtService.verifyAsync(token);
+        } catch {
+            throw new UnauthorizedException('Invalid or expired token');
+        }
+
+        // Reuse getChatDetails RBAC and existence check before opening the stream
+        await this.chatActivityService.getChatDetails(id, user);
+
+        res.setHeader('X-Accel-Buffering', 'no');
+        return this.chatActivityService.getChatStream(id);
     }
 
     /**
