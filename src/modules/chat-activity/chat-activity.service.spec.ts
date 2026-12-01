@@ -4,6 +4,9 @@ import { ChatActivityService } from './chat-activity.service';
 import { ChatBotService } from './chat-bot.service';
 import { EmailSendService } from '../email-send/email-send.service';
 import { WebPushService } from '../web-push/web-push.service';
+import { ChatStreamService } from '../chat-stream/chat-stream.service';
+import { ChatSessionService } from '../chat-session/chat-session.service';
+import { WhatsAppService } from '../whatsapp/whatsapp.service';
 import { CHAT_ACTIVITY_REPOSITORY, CHAT_REPOSITORY, CUSTOMER_REPOSITORY, USER_REPOSITORY } from '@config/constants';
 import axios from 'axios';
 
@@ -67,6 +70,9 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ChatActivityService,
+        ChatStreamService,
+        ChatSessionService,
+        WhatsAppService,
         {
           provide: USER_REPOSITORY,
           useValue: mockUserRepo,
@@ -714,15 +720,29 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         del: jest.fn().mockResolvedValue(1),
       };
 
+      const activityRepoWithUpdate = { ...mockChatActivityRepo, update: jest.fn() } as any;
+      const streamService = new ChatStreamService();
+      const sessionService = new ChatSessionService(activityRepoWithUpdate, mockCustomerRepo as any, mockRedis);
+      const whatsAppService = new WhatsAppService(
+        activityRepoWithUpdate,
+        mockChatRepo as any,
+        mockUserRepo as any,
+        mockCustomerRepo as any,
+        mockEmailSendService as any,
+        mockWebPushService as any,
+        streamService,
+        sessionService,
+      );
       const cachedService = new ChatActivityService(
-        { ...mockChatActivityRepo, update: jest.fn() } as any,
+        activityRepoWithUpdate,
         mockChatRepo as any,
         mockUserRepo as any,
         mockCustomerRepo as any,
         mockChatBotService as any,
-        mockEmailSendService as any,
         mockWebPushService as any,
-        mockRedis,
+        streamService,
+        sessionService,
+        whatsAppService,
       );
 
       mockChatRepo.create.mockImplementation((entry) =>
@@ -760,15 +780,29 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         del: jest.fn().mockResolvedValue(1),
       };
 
+      const activityRepoWithUpdate = { ...mockChatActivityRepo, update: jest.fn() } as any;
+      const streamService = new ChatStreamService();
+      const sessionService = new ChatSessionService(activityRepoWithUpdate, mockCustomerRepo as any, mockRedis);
+      const whatsAppService = new WhatsAppService(
+        activityRepoWithUpdate,
+        mockChatRepo as any,
+        mockUserRepo as any,
+        mockCustomerRepo as any,
+        mockEmailSendService as any,
+        mockWebPushService as any,
+        streamService,
+        sessionService,
+      );
       const cachedService = new ChatActivityService(
-        { ...mockChatActivityRepo, update: jest.fn() } as any,
+        activityRepoWithUpdate,
         mockChatRepo as any,
         mockUserRepo as any,
         mockCustomerRepo as any,
         mockChatBotService as any,
-        mockEmailSendService as any,
         mockWebPushService as any,
-        mockRedis,
+        streamService,
+        sessionService,
+        whatsAppService,
       );
 
       mockCustomerRepo.findOne.mockResolvedValueOnce({

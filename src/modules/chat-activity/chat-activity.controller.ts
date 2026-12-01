@@ -154,7 +154,6 @@ export class ChatActivityController {
         @Param('id') id: string,
         @Query('token') queryToken: string,
         @Headers('authorization') authHeader: string,
-        @Res({ passthrough: true }) res: Response,
     ): Promise<Observable<MessageEvent>> {
         if (!id) {
             throw new BadRequestException('Chat activity ID is required');
@@ -179,7 +178,6 @@ export class ChatActivityController {
         // Reuse getChatDetails RBAC and existence check before opening the stream
         await this.chatActivityService.getChatDetails(id, user);
 
-        res.setHeader('X-Accel-Buffering', 'no');
         return this.chatActivityService.getChatStream(id);
     }
 
