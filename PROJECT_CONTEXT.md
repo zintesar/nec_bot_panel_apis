@@ -30,6 +30,8 @@
 ├── nest-cli.json               # Nest CLI config (sourceRoot: src)
 ├── package.json                # Dependencies, scripts, Jest moduleNameMapper
 ├── tsconfig.json               # TS config & path aliases (@helpers, @config, @models, @constants)
+├── docs/
+│   └── SSE_FRONTEND_INTEGRATION.md # Frontend guide for real-time chat SSE stream
 ├── locales/                    # i18n JSON dictionaries (en.js, bn.js)
 ├── ssl/                        # TLS certs/key for optional HTTPS bootstrap
 ├── test/                       # E2E Jest config & specs
@@ -66,13 +68,16 @@
         ├── api-logger/         # Global inbound (ApiLoggerInterceptor) & outbound (Axios) DB logger
         ├── apifetch/           # External 3rd-party HTTP proxy & KaiOS notify_paid helper
         ├── auth/               # Login, refresh token, logout, register, OTP password reset
-        ├── chat-activity/      # WhatsApp webhook, ChatBot AI integration, human handoff, agent messaging
+        ├── chat-activity/      # WhatsApp webhook, ChatBot AI integration, chat list/details, SSE stream endpoint
+        ├── chat-session/       # Redis session caching for WhatsApp customers & active chat activities
+        ├── chat-stream/        # RxJS Subject-based SSE event emitter & 25s heartbeat stream
         ├── customer/           # Customer profile list & history
         ├── dashboard/          # Growth, pipeline stats, agent activity & in-memory heartbeat presence
         ├── email-send/         # Nodemailer Gmail SMTP + Kafka consumer/producer example
         ├── user/               # User CRUD + Agent maker-checker workflow (AgentController)
         ├── user-type/          # UserType module (stub controller)
-        └── web-push/           # VAPID Web Push subscription & agent notifications
+        ├── web-push/           # VAPID Web Push subscription & agent notifications
+        └── whatsapp/           # Outbound WhatsApp Cloud API messaging & human agent escalation
 ```
 
 ---
@@ -102,6 +107,7 @@ All HTTP routes are prefixed with `/nbapi` (set in `src/main.ts`). Swagger is mo
 - `POST /nbapi/chat-activity/v1/webhook` — Guard: `skipModule`. Verifies `x-hub-signature-256` HMAC-SHA256, deduplicates via `SeenMessageIds` (LRU 500), processes text messages asynchronously (`processWhatsAppTextMessage`), returns `200 { status: 'ok' }` immediately.
 - `GET /nbapi/chat-activity/v1/webhook` — Meta webhook verification challenge (`hub.mode`, `hub.verify_token`, `hub.challenge`).
 - `GET /nbapi/chat-activity/v1/chat-list` — Guard: `JwtAuthGuard`. Paginated chat activities (`page`, `limit`, `status`).
+- `GET /nbapi/chat-activity/v1/stream/:id` — `@Sse()` real-time SSE stream (`ChatStreamService`) for a chat activity. Verifies JWT from `Authorization: Bearer` header or `?token=<jwt>` query param, enforces RBAC via `ChatActivityService.getChatDetails`, and emits message events + 25s `heartbeat` events.
 - `GET /nbapi/chat-activity/v1/chat-details/:id?` — Guard: `JwtAuthGuard`. Conversation transcript & activity details (param or query `id`).
 - `POST /nbapi/chat-activity/v1/assign-chat` — Guard: `JwtAuthGuard`. Assigns chat to an agent (`AssignAgentDto`).
 - `POST /nbapi/chat-activity/v1/unassign-chat` — Guard: `JwtAuthGuard`. Releases agent, returns chat to AI handling (`UnAssignAgentDto`).
@@ -159,8 +165,11 @@ All HTTP routes are prefixed with `/nbapi` (set in `src/main.ts`). Swagger is mo
 ### User Type (`src/modules/user-type/user-type.controller.ts` — `@Controller('user-type')`)
 - Empty stub controller.
 
-### Infrastructure Modules (No HTTP Controllers)
+### Infrastructure & Supporting Modules (No HTTP Controllers)
 - **ApiLoggerModule** (`@Global()`): Registers `ApiLoggerInterceptor` (`APP_INTERCEPTOR`) for inbound HTTP logging and `setupAxiosLogging` on global `axios` for outbound HTTP logging into `logs` table (`INBOUND_API` / `OUTBOUND_API`), masking sensitive keys/headers.
+- **ChatSessionModule**: `ChatSessionService` caches WhatsApp customer + active chat activity sessions in Redis (`wa_session:<digits>`, `wa_activity_key:<activityId>` reverse index, 3600s TTL) and invalidates on status/assignment changes.
+- **ChatStreamModule**: `ChatStreamService` manages an RxJS `Subject` for real-time per-`activityId` SSE events paired with a 25s `heartbeat` stream.
+- **WhatsAppModule**: `WhatsAppService` handles outbound Meta Cloud API text messages (with keep-alive HTTPS agent & retries) and `escalateToHumanAgents`.
 - **EmailSendModule**: Nodemailer Gmail transporter (`sendEmail`, `sendAgentHandoffAlert`, `sendPasswordResetOtpEmail`, `sendTemporaryPasswordEmail`) + Kafka consumer (`onModuleInit`).
 - **DatabaseModule**, **RedisModule**, **KafkaModule**.
 
@@ -187,12 +196,12 @@ All HTTP routes are prefixed with `/nbapi` (set in `src/main.ts`). Swagger is mo
 
 ## 6. Request Lifecycle, Auth, Error Handling & Async Flows
 
-1. **Middleware**: `localize` (`i18n-2` from `Accept-Language`: `en`/`bn`) + `LoggerMiddleware` (logs request body with password filtering and route/status on `finish`).
+1. **Middleware & CORS**: `app.enableCors({ origin: true, credentials: true })` in `src/main.ts`; `localize` (`i18n-2` from `Accept-Language`: `en`/`bn`) + `LoggerMiddleware` (logs request body with password filtering and route/status on `finish`).
 2. **Global Pipes**: `ValidateInputPipe` (`src/middleware/validate.ts`) transforms `class-validator` errors into `UnprocessableEntityException`.
 3. **Interceptors & Filters** (`src/helpers/interceptor.ts` via `AppModule`):
    - `ApiLoggerInterceptor` (`ApiLoggerModule`): Logs inbound requests/responses to `logs` table asynchronously.
-   - `TimeoutInterceptor`: 50,000 ms request timeout (`RequestTimeoutException`).
-   - `TransformInterceptor`: Wraps handler return values in `{ issuccess: true, statusCode: 200, payload, message }` (uses `data.res_message` if present).
+   - `TimeoutInterceptor`: 50,000 ms request timeout (`RequestTimeoutException`); bypassed for `@Sse()` handlers (`__sse__` metadata).
+   - `TransformInterceptor`: Wraps handler return values in `{ issuccess: true, statusCode: 200, payload, message }` (uses `data.res_message` if present); bypassed for `@Sse()` handlers (`__sse__` metadata).
    - `ErrorsInterceptor`: Normalizes `UnprocessableEntityException` (422), `NotFoundException` (404), `UnauthorizedException` (401), `BadRequestException` (400), `ForbiddenException` (403), and fallback `InternalServerErrorException` (500) using `src/helpers/responseHelper.ts`.
    - `HttpExceptionFilter`: Catches `NotFoundException` and returns `NOT_FOUND` payload.
 4. **Auth Patterns**:
@@ -200,13 +209,14 @@ All HTTP routes are prefixed with `/nbapi` (set in `src/main.ts`). Swagger is mo
    - `JwtAdminAuthGuard`: Requires `user.user_type` / `User_Type` === `'admin'` (case-insensitive).
    - `JwtRefreshAuthGuard` (`jwt-refresh` strategy): Extracts `refresh_token` from request body, verifies with `REFRESH_KEY`, and checks `UserModel.Token_Version` in DB.
    - `AuthModuleGuard` / `SkipModuleGuard` (`skipModule`): Header `module` check against `AUTH_MODULE` (currently commented out globally in `main.ts`, available per-route).
-5. **WhatsApp Async & Handoff Flow** (`ChatActivityService.processWhatsAppTextMessage`):
+5. **WhatsApp Async, Caching, SSE & Handoff Flow** (`ChatActivityService.processWhatsAppTextMessage`):
    - Webhook returns `200 OK` immediately and processes messages in background.
-   - Upserts `CustomerModel`, finds/creates `ChatActivityModel`, saves inbound `ChatModel`.
+   - Resolves/upserts `CustomerModel` and `ChatActivityModel` via `ChatSessionService` (Redis cache `wa_session:` / `wa_activity_key:`, 3600s TTL) and saves inbound `ChatModel`.
+   - Emits real-time SSE events via `ChatStreamService.emitChatEvent` to subscribers on `GET /nbapi/chat-activity/v1/stream/:id`.
    - Skips bot if `msg.isEcho` (`smb_message_echoes`).
    - If `Status === HUMAN_ACTIVE`, sends background Web Push to assigned agent(s).
    - Calls external ChatBot API using Redis-cached Bearer token (`CHATBOT_ACCESS_TOKEN`, 1-day TTL, in-memory fallback).
-   - If `botResponse.human_support === true` or WhatsApp send fails after 3 retries (500ms * attempt backoff), calls `escalateToHumanAgents`: sets `Status = HUMAN_ACTIVE`, `Human_Takeover_At = now`, emails all agents via `EmailSendService.sendAgentHandoffAlert`, and sends Web Push via `WebPushService.sendPushNotificationToAgents` (deactivating 404/410 subscriptions).
+   - If `botResponse.human_support === true` or WhatsApp send fails after 3 retries (500ms * attempt backoff), calls `WhatsAppService.escalateToHumanAgents`: sets `Status = HUMAN_ACTIVE`, `Human_Takeover_At = now`, invalidates session cache, emails all agents via `EmailSendService.sendAgentHandoffAlert`, and sends Web Push via `WebPushService.sendPushNotificationToAgents` (deactivating 404/410 subscriptions).
 6. **Kafka & Presence**:
    - `EmailSendService.onModuleInit` starts a Kafka consumer on `KAFKA_CONSUMER_TOPIC` (`KAFKA_GROUP_ID`).
    - `DashboardService.agentPresenceMap` tracks agent heartbeats in-memory (not persisted across restarts/instances).
