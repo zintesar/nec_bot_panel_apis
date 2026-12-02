@@ -25,15 +25,18 @@ import { winstonLog } from '@config/winstonLog';
 import {
     AssignAgentDto,
     BotLoginDto,
+    MarkMessagesReadDto,
     SendWhatsAppTextMessageDto,
     SetPriorityDto,
     UnAssignAgentDto,
 } from '../../dto';
 import { JwtAuthGuard, skipModule } from '../../middleware/guards';
+import { AuthService } from '../auth/auth.service';
 import { ChatActivityService } from './chat-activity.service';
 import {
     SeenMessageIds,
     isSignatureValid,
+    iterMessageStatuses,
     iterTextMessages,
 } from './whatsapp-webhook.util';
 import {
@@ -46,6 +49,7 @@ import {
     ApiSendWhatsAppMessageDoc,
     ApiBotLoginDoc,
     ApiSetPriorityDoc,
+    ApiMarkMessagesReadDoc,
 } from './chat-activity.swagger';
 
 @ApiTags('Chat Activity')
@@ -54,6 +58,7 @@ export class ChatActivityController {
     constructor(
         private readonly chatActivityService: ChatActivityService,
         @Optional() private readonly jwtService?: JwtService,
+        @Optional() private readonly authService?: AuthService,
     ) { }
 
     private readonly verifyToken = 'qwer';
@@ -82,8 +87,9 @@ export class ChatActivityController {
                 return res.status(HttpStatus.FORBIDDEN).send('Forbidden');
             }
 
-            // 2. Extract and iterate over incoming text messages
+            // 2. Extract and iterate over incoming text messages & delivery/read statuses
             const textMessages = iterTextMessages(chatActivityDto);
+            const messageStatuses = iterMessageStatuses(chatActivityDto);
 
             // 3. Process messages asynchronously with deduplication
             for (const msg of textMessages) {
@@ -95,6 +101,12 @@ export class ChatActivityController {
                 // Process in background without blocking Meta webhook response
                 this.chatActivityService.processWhatsAppTextMessage(msg).catch((err) => {
                     winstonLog.error(`Error processing WhatsApp message ${msg.messageId}: ${err?.message || err}`);
+                });
+            }
+
+            if (messageStatuses.length > 0) {
+                this.chatActivityService.processWhatsAppStatusUpdates(messageStatuses).catch((err) => {
+                    winstonLog.error(`Error processing WhatsApp status updates: ${err?.message || err}`);
                 });
             }
 
@@ -173,6 +185,18 @@ export class ChatActivityController {
             user = await this.jwtService.verifyAsync(token);
         } catch {
             throw new UnauthorizedException('Invalid or expired token');
+        }
+
+        if (this.authService) {
+            const active = await this.authService.isSessionActive(
+                user.user_id || user.id,
+                user.session_id,
+            );
+            if (!active) {
+                throw new UnauthorizedException(
+                    'Session expired or logged in from another device',
+                );
+            }
         }
 
         // Reuse getChatDetails RBAC and existence check before opening the stream
@@ -267,6 +291,20 @@ export class ChatActivityController {
         @Body() body: SetPriorityDto,
     ): Promise<any> {
         return await this.chatActivityService.setPriority(body);
+    }
+
+    /**
+     * POST /chat-activity/v1/mark-read
+     * Marks unread customer messages in a chat activity as read.
+     */
+    @ApiMarkMessagesReadDoc()
+    @UseGuards(JwtAuthGuard)
+    @Post('v1/mark-read')
+    async markMessagesAsRead(
+        @Body() body: MarkMessagesReadDto,
+        @Request() req: any,
+    ): Promise<any> {
+        return await this.chatActivityService.markMessagesAsRead(body, req.user);
     }
 
 }

@@ -9,12 +9,15 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard, JwtRefreshAuthGuard } from './guards';
+import { JwtAdminAuthGuard } from '../../middleware/guards';
 import {
   LoginAuthDto,
   RefreshAuthDto,
   RegisterAuthDto,
   ForgotPasswordDto,
   VerifyOtpResetPasswordDto,
+  AuthChangePasswordDto,
+  AdminChangeAgentPasswordDto,
 } from '../../dto';
 import { UNAUTHORIZED } from '../../helpers/responseHelper';
 import {
@@ -24,12 +27,14 @@ import {
   ApiRegisterDoc,
   ApiForgotPasswordDoc,
   ApiVerifyOtpResetPasswordDoc,
+  ApiChangePasswordDoc,
+  ApiAdminChangeAgentPasswordDoc,
 } from './auth.swagger';
 
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private authService: AuthService) {}
+  constructor(private authService: AuthService) { }
 
   /**
    * POST /auth/v1/login
@@ -105,5 +110,32 @@ export class AuthController {
   @Post('v1/verify-otp')
   async verifyOtpAndResetPassword(@Body() dto: VerifyOtpResetPasswordDto) {
     return this.authService.verifyOtpAndGenerateTemporaryPassword(dto);
+  }
+
+  /**
+   * POST /auth/v1/change-password
+   * Changes the authenticated user's password after verifying old_password
+   * and matching new_password with confirm_new_password.
+   */
+  @ApiChangePasswordDoc()
+  @UseGuards(JwtAuthGuard)
+  @Post('v1/change-password')
+  async changePassword(@Request() req, @Body() dto: AuthChangePasswordDto) {
+    const userId = req.user?.id || req.user?.Id || req.user?.user_id;
+    return this.authService.changePassword(userId, dto);
+  }
+
+  /**
+   * POST /auth/v1/admin/change-password
+   * Admin-only endpoint to change an agent's password by agent_id.
+   */
+  @ApiAdminChangeAgentPasswordDoc()
+  @UseGuards(JwtAdminAuthGuard)
+  @Post('v1/admin/change-password')
+  async adminChangeAgentPassword(
+    @Request() req,
+    @Body() dto: AdminChangeAgentPasswordDto,
+  ) {
+    return this.authService.adminChangeAgentPassword(dto, req.user);
   }
 }

@@ -24,10 +24,12 @@ import {
 import { Observable } from 'rxjs';
 import {
     AssignAgentDto,
+    MarkMessagesReadDto,
     SendWhatsAppTextMessageDto,
     SetPriorityDto,
     UnAssignAgentDto,
 } from 'src/dto';
+import { ExtractedWhatsAppStatus } from './whatsapp-webhook.util';
 import { randomUUID } from 'crypto';
 import { Op } from 'sequelize';
 import { winstonLog } from '@config/winstonLog';
@@ -127,6 +129,7 @@ export class ChatActivityService {
                 Content: msg.body,
                 Message_Id: msg.messageId,
                 User_type: 'customer',
+                Is_Read: false,
             };
 
             if (msg.isEcho) {
@@ -288,6 +291,9 @@ export class ChatActivityService {
                     User_type: 'bot',
                     Total_Cost_Usd: totalCostUsd,
                     Total_Tokens: totalTokens,
+                    Is_Read: true,
+                    Read_At: new Date(),
+                    Delivery_Status: 'sent',
                 }
                 : null;
 
@@ -419,9 +425,10 @@ export class ChatActivityService {
                 limit: limitNum,
             });
 
-            // Step 4: Extract activity IDs and fetch latest message for each activity
+            // Step 4: Extract activity IDs and fetch latest message & unread count for each activity
             const activityIds = result.map((act) => act.Activity_Id).filter(Boolean);
             const lastChatMap = new Map<string, any>();
+            const unreadCountMap = new Map<string, number>();
 
             if (activityIds.length > 0) {
                 const latestChats = await this.chatRepository.findAll({
@@ -437,16 +444,23 @@ export class ChatActivityService {
                     if (!lastChatMap.has(chat.Activity_Id)) {
                         lastChatMap.set(chat.Activity_Id, chat);
                     }
+                    if (chat.User_type === 'customer' && chat.Is_Read === false) {
+                        unreadCountMap.set(
+                            chat.Activity_Id,
+                            (unreadCountMap.get(chat.Activity_Id) || 0) + 1,
+                        );
+                    }
                 }
             }
 
-            // Step 5: Format activities attaching the last 1 chat
+            // Step 5: Format activities attaching the last 1 chat and unread count
             const formattedResult = result.map((act) => {
                 const json = typeof act.toJSON === 'function' ? act.toJSON() : act;
                 const lastChat = lastChatMap.get(act.Activity_Id) || null;
                 return {
                     ...json,
                     last_chat: lastChat,
+                    unread_count: unreadCountMap.get(act.Activity_Id) || 0,
                     // chats: lastChat ? [lastChat] : [],
                 };
             });
@@ -754,6 +768,116 @@ export class ChatActivityService {
             }
             winstonLog.error(`Error setting chat priority: ${error?.message || error}`);
             throw new BadRequestException(error?.message || 'Failed to update priority');
+        }
+    }
+
+    /**
+     * Marks unread customer messages in a chat activity as read by the authenticated agent/admin,
+     * and emits a `messages_read` SSE event.
+     */
+    async markMessagesAsRead(dto: MarkMessagesReadDto, currentUser: any): Promise<any> {
+        await this.getChatDetails(dto.chat_activity_id, currentUser);
+
+        const now = new Date();
+        const currentUserId = currentUser?.id || currentUser?.Id || currentUser?.user_id || null;
+        const whereClause: any = {
+            Activity_Id: dto.chat_activity_id,
+            User_type: 'customer',
+            Is_Read: false,
+        };
+
+        if (dto.message_ids && dto.message_ids.length > 0) {
+            whereClause.Id = { [Op.in]: dto.message_ids };
+        }
+
+        const [updatedCount] = await this.chatRepository.update(
+            {
+                Is_Read: true,
+                Read_At: now,
+                Read_By: currentUserId,
+            },
+            { where: whereClause },
+        );
+
+        if (updatedCount > 0) {
+            this.emitChatEvent(dto.chat_activity_id, 'messages_read', {
+                activityId: dto.chat_activity_id,
+                messageIds: dto.message_ids || null,
+                readAt: now,
+                readBy: currentUserId,
+            });
+        }
+
+        return {
+            success: true,
+            updatedCount,
+            message: 'Messages marked as read',
+        };
+    }
+
+    /**
+     * Processes outbound WhatsApp message status webhooks (`sent`, `delivered`, `read`, `failed`)
+     * with monotonic status progression and emits `message_status` SSE events.
+     */
+    async processWhatsAppStatusUpdates(statuses: ExtractedWhatsAppStatus[]): Promise<void> {
+        if (!Array.isArray(statuses) || statuses.length === 0) {
+            return;
+        }
+
+        const statusRank: Record<string, number> = {
+            sent: 1,
+            delivered: 2,
+            read: 3,
+        };
+
+        for (const item of statuses) {
+            try {
+                const chat = await this.chatRepository.findOne({
+                    where: { Message_Id: item.messageId },
+                });
+
+                if (!chat) {
+                    continue;
+                }
+
+                const existingStatus = (chat.Delivery_Status || '').toLowerCase();
+                if (
+                    item.status !== 'failed' &&
+                    statusRank[existingStatus] &&
+                    statusRank[item.status] <= statusRank[existingStatus]
+                ) {
+                    continue;
+                }
+
+                const eventTime =
+                    item.timestamp && !isNaN(Number(item.timestamp))
+                        ? new Date(Number(item.timestamp) * 1000)
+                        : new Date();
+
+                const updatePayload: any = {
+                    Delivery_Status: item.status,
+                };
+                if (item.status === 'delivered') {
+                    updatePayload.Delivered_At = eventTime;
+                } else if (item.status === 'read') {
+                    updatePayload.Read_At = eventTime;
+                }
+
+                await this.chatRepository.update(updatePayload, {
+                    where: { Id: chat.Id },
+                });
+
+                this.emitChatEvent(chat.Activity_Id, 'message_status', {
+                    messageId: item.messageId,
+                    activityId: chat.Activity_Id,
+                    status: item.status,
+                    timestamp: eventTime,
+                });
+            } catch (err: any) {
+                winstonLog.error(
+                    `Error processing WhatsApp status update for ${item.messageId}: ${err?.message || err}`,
+                );
+            }
         }
     }
 }

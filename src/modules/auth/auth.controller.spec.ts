@@ -18,6 +18,8 @@ describe('AuthController', () => {
             register: jest.fn(),
             requestPasswordResetOtp: jest.fn(),
             verifyOtpAndGenerateTemporaryPassword: jest.fn(),
+            changePassword: jest.fn(),
+            adminChangeAgentPassword: jest.fn(),
           },
         },
       ],
@@ -52,5 +54,38 @@ describe('AuthController', () => {
 
     expect(result).toBe(mockRes);
     expect(authService.verifyOtpAndGenerateTemporaryPassword).toHaveBeenCalledWith(dto);
+  });
+
+  it('should delegate changePassword to AuthService.changePassword', async () => {
+    const authService = controller['authService'];
+    const mockRes = { success: true, message: 'Password changed successfully' };
+    (authService.changePassword as jest.Mock).mockResolvedValue(mockRes);
+
+    const req = { user: { id: 'user-uuid-1' } };
+    const dto = {
+      old_password: 'OldPassword1!',
+      new_password: 'NewPassword2!',
+      confirm_new_password: 'NewPassword2!',
+    };
+    const result = await controller.changePassword(req, dto);
+
+    expect(result).toBe(mockRes);
+    expect(authService.changePassword).toHaveBeenCalledWith('user-uuid-1', dto);
+  });
+
+  it('should delegate adminChangeAgentPassword to AuthService.adminChangeAgentPassword', async () => {
+    const authService = controller['authService'];
+    const mockRes = { success: true, message: 'Agent password changed successfully' };
+    (authService.adminChangeAgentPassword as jest.Mock).mockResolvedValue(mockRes);
+
+    const req = { user: { id: 'admin-uuid-1', user_type: 'admin' } };
+    const dto = {
+      agent_id: 'agent-uuid-1',
+      password: 'NewAgentPassword1!',
+    };
+    const result = await controller.adminChangeAgentPassword(req, dto);
+
+    expect(result).toBe(mockRes);
+    expect(authService.adminChangeAgentPassword).toHaveBeenCalledWith(dto, req.user);
   });
 });

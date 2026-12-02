@@ -160,4 +160,52 @@ export class VerifyOtpResetPasswordDto {
   readonly otp: string;
 }
 
+export class AuthChangePasswordDto {
+  @ApiProperty({
+    description: 'Current (old) password of the authenticated user',
+    example: 'OldPass@123',
+  })
+  @IsNotEmpty({ message: 'Old password is required' })
+  @IsString()
+  readonly old_password: string;
+
+  @ApiProperty({
+    description: 'New password (minimum 6 characters)',
+    example: 'NewPass@123',
+    minLength: 6,
+  })
+  @IsNotEmpty({ message: 'New password is required' })
+  @IsString()
+  @MinLength(6, { message: 'New password must be at least 6 characters' })
+  readonly new_password: string;
+
+  @ApiProperty({
+    description: 'Confirmation of the new password',
+    example: 'NewPass@123',
+  })
+  @IsNotEmpty({ message: 'Confirm new password is required' })
+  @IsString()
+  readonly confirm_new_password: string;
+}
+
+export class AdminChangeAgentPasswordDto {
+  @ApiProperty({
+    description: 'Agent ID (UUID Id or User_Id)',
+    example: '123e4567-e89b-12d3-a456-426614174000',
+  })
+  @IsNotEmpty({ message: 'Agent ID is required' })
+  @IsString()
+  readonly agent_id: string;
+
+  @ApiProperty({
+    description: 'New password for the agent (minimum 6 characters)',
+    example: 'NewPass@123',
+    minLength: 6,
+  })
+  @IsNotEmpty({ message: 'Password is required' })
+  @IsString()
+  @MinLength(6, { message: 'Password must be at least 6 characters' })
+  readonly password: string;
+}
+
 

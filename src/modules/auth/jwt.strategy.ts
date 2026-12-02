@@ -1,10 +1,11 @@
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PassportStrategy } from '@nestjs/passport';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional, UnauthorizedException } from '@nestjs/common';
+import { AuthService } from './auth.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
-  constructor() {
+  constructor(@Optional() private readonly authService?: AuthService) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
@@ -13,10 +14,22 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   }
 
   async validate(payload: any) {
-    // Pure stateless verification: Passport validates the cryptographic signature & expiry.
+    const userId = payload.user_id || payload.id;
+    if (this.authService) {
+      const active = await this.authService.isSessionActive(
+        userId,
+        payload.session_id,
+      );
+      if (!active) {
+        throw new UnauthorizedException(
+          'Session expired or logged in from another device',
+        );
+      }
+    }
+
     return {
-      id: payload.user_id || payload.id,
-      user_id: payload.user_id || payload.id,
+      id: userId,
+      user_id: userId,
       name: payload.name || payload.Name,
       email: payload.email || payload.Email,
       user_type: payload.user_type || payload.User_Type,

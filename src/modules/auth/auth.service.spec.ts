@@ -1,7 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AuthService } from './auth.service';
 import { JwtService } from '@nestjs/jwt';
-import { USER_REPOSITORY, USER_OTP_REPOSITORY } from '../../config/constants';
+import {
+  USER_REPOSITORY,
+  USER_OTP_REPOSITORY,
+  REDIS_CONNECTION,
+} from '../../config/constants';
 import { EmailSendService } from '../email-send/email-send.service';
 import { BadRequestException } from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
@@ -31,6 +35,12 @@ describe('AuthService - Password Reset with OTP & Temporary Password', () => {
     sendTemporaryPasswordEmail: jest.fn(),
   };
 
+  const mockRedisClient = {
+    get: jest.fn(),
+    setEx: jest.fn(),
+    del: jest.fn(),
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
 
@@ -41,6 +51,7 @@ describe('AuthService - Password Reset with OTP & Temporary Password', () => {
         { provide: USER_REPOSITORY, useValue: mockUserRepository },
         { provide: USER_OTP_REPOSITORY, useValue: mockUserOtpRepository },
         { provide: EmailSendService, useValue: mockEmailSendService },
+        { provide: REDIS_CONNECTION, useValue: mockRedisClient },
       ],
     }).compile();
 
@@ -257,6 +268,166 @@ describe('AuthService - Password Reset with OTP & Temporary Password', () => {
       expect(mockOtpRecord.update).toHaveBeenCalledWith(
         expect.objectContaining({ Is_Used: true }),
       );
+    });
+  });
+
+  describe('changePassword', () => {
+    it('should change password when old_password and confirm_new_password are valid', async () => {
+      const hashedOldPassword = await bcrypt.hash('OldPass@123', 10);
+      const mockUser = {
+        Id: 'user-uuid-1',
+        User_Id: 'agent1',
+        Password: hashedOldPassword,
+        Token_Version: 1,
+        update: jest.fn().mockResolvedValue(true),
+      };
+      mockUserRepository.findOne.mockResolvedValue(mockUser);
+
+      const result = await service.changePassword('user-uuid-1', {
+        old_password: 'OldPass@123',
+        new_password: 'NewPass@456',
+        confirm_new_password: 'NewPass@456',
+      });
+
+      expect(result).toEqual({
+        success: true,
+        message: 'Password changed successfully',
+      });
+      expect(mockUser.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          Token_Version: 2,
+          Updated_By: 'agent1',
+        }),
+      );
+    });
+
+    it('should reject when new_password and confirm_new_password do not match', async () => {
+      await expect(
+        service.changePassword('user-uuid-1', {
+          old_password: 'OldPass@123',
+          new_password: 'NewPass@456',
+          confirm_new_password: 'DifferentPass@789',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should reject when old_password does not match stored password', async () => {
+      const hashedOldPassword = await bcrypt.hash('OldPass@123', 10);
+      mockUserRepository.findOne.mockResolvedValue({
+        Id: 'user-uuid-1',
+        Password: hashedOldPassword,
+      });
+
+      await expect(
+        service.changePassword('user-uuid-1', {
+          old_password: 'WrongOldPassword',
+          new_password: 'NewPass@456',
+          confirm_new_password: 'NewPass@456',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('adminChangeAgentPassword', () => {
+    it('should update agent password and increment Token_Version', async () => {
+      const mockAgent = {
+        Id: 'agent-uuid-1',
+        User_Id: 'agent1',
+        User_Type: 'agent',
+        Token_Version: 2,
+        update: jest.fn().mockResolvedValue(true),
+      };
+      mockUserRepository.findOne.mockResolvedValue(mockAgent);
+
+      const result = await service.adminChangeAgentPassword(
+        { agent_id: 'agent-uuid-1', password: 'NewAgentPass@123' },
+        { user_id: 'admin1' },
+      );
+
+      expect(result).toEqual({
+        success: true,
+        message: 'Agent password changed successfully',
+      });
+      expect(mockAgent.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          Token_Version: 3,
+          Updated_By: 'admin1',
+        }),
+      );
+    });
+
+    it('should reject when target user is not an agent', async () => {
+      mockUserRepository.findOne.mockResolvedValue({
+        Id: 'admin-uuid-2',
+        User_Type: 'admin',
+      });
+
+      await expect(
+        service.adminChangeAgentPassword(
+          { agent_id: 'admin-uuid-2', password: 'NewAgentPass@123' },
+          { user_id: 'admin1' },
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('Single-session Redis enforcement', () => {
+    it('should store active session_id in Redis on login and bind both tokens to it', async () => {
+      mockJwtService.signAsync.mockResolvedValue('signed-jwt');
+      mockRedisClient.setEx.mockResolvedValue('OK');
+
+      await service.login({ Id: 'user-uuid-1', User_Type: 'agent' });
+
+      expect(mockRedisClient.setEx).toHaveBeenCalledWith(
+        'auth_session:user-uuid-1',
+        expect.any(Number),
+        expect.any(String),
+      );
+      const storedSessionId = mockRedisClient.setEx.mock.calls[0][2];
+      expect(mockJwtService.signAsync).toHaveBeenCalledTimes(2);
+      expect(mockJwtService.signAsync.mock.calls[0][0].session_id).toBe(
+        storedSessionId,
+      );
+      expect(mockJwtService.signAsync.mock.calls[1][0].session_id).toBe(
+        storedSessionId,
+      );
+    });
+
+    it('should return true when session_id matches Redis and false when superseded', async () => {
+      mockRedisClient.get.mockResolvedValue('session-new');
+
+      expect(await service.isSessionActive('user-uuid-1', 'session-new')).toBe(
+        true,
+      );
+      expect(await service.isSessionActive('user-uuid-1', 'session-old')).toBe(
+        false,
+      );
+    });
+
+    it('should delete Redis session on logout', async () => {
+      mockRedisClient.del.mockResolvedValue(1);
+      mockUserRepository.increment.mockResolvedValue([1]);
+
+      await service.logout('user-uuid-1');
+
+      expect(mockRedisClient.del).toHaveBeenCalledWith(
+        'auth_session:user-uuid-1',
+      );
+      expect(mockUserRepository.increment).toHaveBeenCalled();
+    });
+
+    it('should fall back to true when Redis client is unavailable', async () => {
+      const noRedisService = new AuthService(
+        mockJwtService as any,
+        mockUserRepository as any,
+        mockUserOtpRepository as any,
+        mockEmailSendService as any,
+        undefined,
+      );
+
+      expect(
+        await noRedisService.isSessionActive('user-uuid-1', 'any-session'),
+      ).toBe(true);
     });
   });
 });

@@ -1,18 +1,31 @@
 import {
   Inject,
   Injectable,
+  Optional,
   UnauthorizedException,
   BadRequestException,
+  NotFoundException,
 } from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import { JwtService } from '@nestjs/jwt';
 import { Op } from 'sequelize';
 import { UserModel, UserOtpModel, OtpType } from '@models/index';
-import { USER_REPOSITORY, USER_OTP_REPOSITORY } from '@config/constants';
+import {
+  USER_REPOSITORY,
+  USER_OTP_REPOSITORY,
+  REDIS_CONNECTION,
+} from '@config/constants';
 import { EmailSendService } from '../email-send/email-send.service';
-import { ForgotPasswordDto, VerifyOtpResetPasswordDto } from '../../dto';
+import {
+  ForgotPasswordDto,
+  VerifyOtpResetPasswordDto,
+  AuthChangePasswordDto,
+  AdminChangeAgentPasswordDto,
+} from '../../dto';
 import { winstonLog } from '@config/winstonLog';
+
+export const AUTH_SESSION_PREFIX = 'auth_session:';
 
 @Injectable()
 export class AuthService {
@@ -22,6 +35,7 @@ export class AuthService {
     @Inject(USER_OTP_REPOSITORY)
     private readonly userOtpRepository: typeof UserOtpModel,
     private readonly emailSendService: EmailSendService,
+    @Optional() @Inject(REDIS_CONNECTION) private readonly redisClient?: any,
   ) {}
 
   // ─── Helpers ──────────────────────────────────────────────────────────────
@@ -49,7 +63,10 @@ export class AuthService {
 
   // ─── Token Generation ──────────────────────────────────────────────────────
 
-  async generateAccessToken(user: any): Promise<{ token: string; expiresAt: Date }> {
+  async generateAccessToken(
+    user: any,
+    sessionId?: string,
+  ): Promise<{ token: string; expiresAt: Date }> {
     const userId = user.id || user.Id || user.user_id;
     const jti = this.generateJti();
     const expiration = process.env.TOKEN_EXPIRATION || '15m';
@@ -61,6 +78,7 @@ export class AuthService {
       id: userId,
       user_id: userId,
       token_version: tokenVersion,
+      session_id: sessionId || jti,
       jti,
     };
 
@@ -73,7 +91,10 @@ export class AuthService {
     return { token, expiresAt };
   }
 
-  async generateRefreshToken(user: any): Promise<{ token: string; expiresAt: Date }> {
+  async generateRefreshToken(
+    user: any,
+    sessionId?: string,
+  ): Promise<{ token: string; expiresAt: Date }> {
     const userId = user.id || user.Id || user.user_id;
     const jti = this.generateJti();
     const expiration = process.env.REFRESH_TOKEN_EXPIRATION || '30d';
@@ -85,6 +106,7 @@ export class AuthService {
       id: userId,
       user_id: userId,
       token_version: tokenVersion,
+      session_id: sessionId || jti,
       jti,
     };
 
@@ -99,8 +121,55 @@ export class AuthService {
 
   // ─── Session Management ────────────────────────────────────────────────────
 
-  async deleteAllUserSessions(_userId: string | number): Promise<void> {
-    // Stateless auth: No persistent server-side sessions to purge
+  private buildSessionKey(userId: string | number): string {
+    return `${AUTH_SESSION_PREFIX}${userId}`;
+  }
+
+  /**
+   * Verifies that the token's session_id matches the active session stored in Redis.
+   * Falls back to true when Redis is unavailable.
+   */
+  async isSessionActive(
+    userId: string | number,
+    sessionId?: string,
+  ): Promise<boolean> {
+    if (!this.redisClient) {
+      return true;
+    }
+    if (!userId || !sessionId) {
+      return false;
+    }
+    try {
+      const activeSessionId = await this.redisClient.get(
+        this.buildSessionKey(userId),
+      );
+      return activeSessionId === sessionId;
+    } catch (err: any) {
+      winstonLog.warn(
+        `Redis session check failed for user ${userId}: ${err?.message || err}`,
+      );
+      return true;
+    }
+  }
+
+  /**
+   * Deletes the user's active session from Redis, immediately revoking tokens.
+   */
+  async revokeRedisSession(userId: string | number): Promise<void> {
+    if (!this.redisClient || !userId) {
+      return;
+    }
+    try {
+      await this.redisClient.del(this.buildSessionKey(userId));
+    } catch (err: any) {
+      winstonLog.warn(
+        `Failed to revoke Redis session for user ${userId}: ${err?.message || err}`,
+      );
+    }
+  }
+
+  async deleteAllUserSessions(userId: string | number): Promise<void> {
+    await this.revokeRedisSession(userId);
   }
 
   // ─── Auth Flow ─────────────────────────────────────────────────────────────
@@ -135,10 +204,32 @@ export class AuthService {
   }
 
   public async login(user: any) {
-    // Issue both tokens in parallel
+    const userId = user?.id || user?.Id || user?.user_id;
+    const sessionId =
+      typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : this.generateJti();
+
+    if (this.redisClient && userId) {
+      try {
+        const refreshExpiration = process.env.REFRESH_TOKEN_EXPIRATION || '30d';
+        const ttlSeconds = this.parseDurationToSeconds(refreshExpiration);
+        await this.redisClient.setEx(
+          this.buildSessionKey(userId),
+          ttlSeconds,
+          sessionId,
+        );
+      } catch (err: any) {
+        winstonLog.warn(
+          `Failed to store active Redis session for user ${userId}: ${err?.message || err}`,
+        );
+      }
+    }
+
+    // Issue both tokens in parallel bound to the same sessionId
     const [accessTokenData, refreshTokenData] = await Promise.all([
-      this.generateAccessToken(user),
-      this.generateRefreshToken(user),
+      this.generateAccessToken(user, sessionId),
+      this.generateRefreshToken(user, sessionId),
     ]);
 
     return {
@@ -151,8 +242,9 @@ export class AuthService {
   }
 
   public async logout(userId: string | number): Promise<void> {
-    // Invalidate existing sessions by incrementing the token version in the database
+    // Invalidate existing sessions in Redis and increment Token_Version in the database
     if (userId) {
+      await this.revokeRedisSession(userId);
       await (this.userRepository as any).increment('Token_Version', {
         where: { Id: userId },
       });
@@ -441,6 +533,7 @@ export class AuthService {
         where: { Id: user.Id || user.id },
       },
     );
+    await this.revokeRedisSession(user.Id || user.id);
 
     // Email the new temporary password to the user
     await this.emailSendService.sendTemporaryPasswordEmail({
@@ -453,6 +546,121 @@ export class AuthService {
       success: true,
       message:
         'Verification successful. A new temporary password has been sent to your registered email address.',
+    };
+  }
+
+  /**
+   * 3. Change Password (Authenticated)
+   * Validates old_password and confirm_new_password, hashes new_password,
+   * increments Token_Version, and updates audit metadata.
+   */
+  public async changePassword(
+    userId: string,
+    dto: AuthChangePasswordDto,
+  ): Promise<any> {
+    if (!userId) {
+      throw new UnauthorizedException('User ID not found in token context');
+    }
+
+    if (!dto.old_password) {
+      throw new BadRequestException('Old password is required');
+    }
+
+    if (!dto.new_password || dto.new_password.length < 6) {
+      throw new BadRequestException('New password must be at least 6 characters');
+    }
+
+    if (dto.new_password !== dto.confirm_new_password) {
+      throw new BadRequestException(
+        'New password and confirm new password do not match',
+      );
+    }
+
+    if (dto.old_password === dto.new_password) {
+      throw new BadRequestException(
+        'New password cannot be the same as old password',
+      );
+    }
+
+    const user = await (this.userRepository as any).findOne({
+      where: {
+        [Op.or]: [{ Id: userId }, { User_Id: userId }],
+      },
+    });
+
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    const isMatch = await bcrypt.compare(dto.old_password, user.Password);
+    if (!isMatch) {
+      throw new BadRequestException('Old password does not match');
+    }
+
+    const hashedPassword = await bcrypt.hash(dto.new_password, 10);
+    const now = new Date();
+
+    await user.update({
+      Password: hashedPassword,
+      Token_Version: (user.Token_Version || 1) + 1,
+      Updated_At: now,
+      Updated_By: user.User_Id || user.Id || 'self',
+    });
+    await this.revokeRedisSession(user.Id || user.id || userId);
+
+    return {
+      success: true,
+      message: 'Password changed successfully',
+    };
+  }
+
+  /**
+   * 4. Admin Change Agent Password
+   * Allows an admin to reset an agent's password by agent_id (Id or User_Id),
+   * increments Token_Version to revoke existing sessions, and updates audit metadata.
+   */
+  public async adminChangeAgentPassword(
+    dto: AdminChangeAgentPasswordDto,
+    adminUser?: any,
+  ): Promise<any> {
+    if (!dto.agent_id) {
+      throw new BadRequestException('Agent ID is required');
+    }
+
+    if (!dto.password || dto.password.length < 6) {
+      throw new BadRequestException('Password must be at least 6 characters');
+    }
+
+    const agent = await (this.userRepository as any).findOne({
+      where: {
+        [Op.or]: [{ Id: dto.agent_id }, { User_Id: dto.agent_id }],
+      },
+    });
+
+    if (!agent) {
+      throw new NotFoundException('Agent not found');
+    }
+
+    if ((agent.User_Type || '').toLowerCase() !== 'agent') {
+      throw new BadRequestException('Target user is not an agent');
+    }
+
+    const hashedPassword = await bcrypt.hash(dto.password, 10);
+    const now = new Date();
+    const updatedBy =
+      adminUser?.user_id || adminUser?.id || adminUser?.Id || 'admin';
+
+    await agent.update({
+      Password: hashedPassword,
+      Token_Version: (agent.Token_Version || 1) + 1,
+      Updated_At: now,
+      Updated_By: updatedBy,
+    });
+    await this.revokeRedisSession(agent.Id || agent.id || dto.agent_id);
+
+    return {
+      success: true,
+      message: 'Agent password changed successfully',
     };
   }
 }

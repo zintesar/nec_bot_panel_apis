@@ -40,6 +40,8 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
   const mockChatRepo = {
     create: jest.fn(),
     findAll: jest.fn(),
+    findOne: jest.fn(),
+    update: jest.fn(),
   };
 
   const mockCustomerRepo = {
@@ -905,6 +907,87 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         { type: 'new_message', data: { Id: 'm1', Content: 'Hi' } },
         { type: 'new_message', data: { Id: 'm3', Content: 'Bot reply' } },
       ]);
+    });
+  });
+
+  describe('Message Read & Delivery Status Tracking', () => {
+    it('should mark unread customer messages as read and emit messages_read SSE event', async () => {
+      mockChatActivityRepo.findOne.mockResolvedValueOnce({
+        Activity_Id: 'act-read-1',
+        Agent_Id: 'agent-1',
+        Status: 3,
+      });
+      mockChatRepo.update = jest.fn().mockResolvedValueOnce([2]);
+
+      const received: any[] = [];
+      const sub = service.getChatStream('act-read-1').subscribe((ev) => received.push(ev));
+
+      const res = await service.markMessagesAsRead(
+        { chat_activity_id: 'act-read-1' },
+        { id: 'agent-1', user_type: 'agent' },
+      );
+
+      sub.unsubscribe();
+
+      expect(res).toEqual({
+        success: true,
+        updatedCount: 2,
+        message: 'Messages marked as read',
+      });
+      expect(mockChatRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ Is_Read: true, Read_By: 'agent-1' }),
+        expect.objectContaining({
+          where: expect.objectContaining({
+            Activity_Id: 'act-read-1',
+            User_type: 'customer',
+            Is_Read: false,
+          }),
+        }),
+      );
+      expect(received).toHaveLength(1);
+      expect(received[0].type).toBe('messages_read');
+    });
+
+    it('should advance delivery status monotonically and ignore out-of-order older statuses', async () => {
+      mockChatRepo.findOne = jest
+        .fn()
+        .mockResolvedValueOnce({
+          Id: 'chat-1',
+          Activity_Id: 'act-status-1',
+          Delivery_Status: 'read',
+        })
+        .mockResolvedValueOnce({
+          Id: 'chat-2',
+          Activity_Id: 'act-status-1',
+          Delivery_Status: 'sent',
+        });
+      mockChatRepo.update = jest.fn().mockResolvedValue([1]);
+
+      const received: any[] = [];
+      const sub = service.getChatStream('act-status-1').subscribe((ev) => received.push(ev));
+
+      await service.processWhatsAppStatusUpdates([
+        { messageId: 'wamid-old', status: 'delivered', timestamp: '1700000100' },
+        { messageId: 'wamid-advance', status: 'read', timestamp: '1700000200' },
+      ]);
+
+      sub.unsubscribe();
+
+      expect(mockChatRepo.update).toHaveBeenCalledTimes(1);
+      expect(mockChatRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ Delivery_Status: 'read' }),
+        { where: { Id: 'chat-2' } },
+      );
+      expect(received).toHaveLength(1);
+      expect(received[0]).toEqual(
+        expect.objectContaining({
+          type: 'message_status',
+          data: expect.objectContaining({
+            messageId: 'wamid-advance',
+            status: 'read',
+          }),
+        }),
+      );
     });
   });
 });

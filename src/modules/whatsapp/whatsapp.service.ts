@@ -347,6 +347,9 @@ export class WhatsAppService {
           Content: textBody,
           Message_Id: sentMessageId,
           User_type: userRole,
+          Is_Read: true,
+          Read_At: new Date(),
+          Delivery_Status: 'sent',
         };
 
         const savedChat = await this.chatRepository.create(chatEntry);

@@ -12,6 +12,7 @@ import {
     AssignAgentDto,
     BotLoginDto,
     IncomingMessageDto,
+    MarkMessagesReadDto,
     SendWhatsAppTextMessageDto,
     SetPriorityDto,
 } from '../../dto';
@@ -239,6 +240,25 @@ export function ApiSetPriorityDoc() {
         ApiBody({ type: SetPriorityDto }),
         ApiResponse({ status: 200, description: 'Priority updated successfully' }),
         ApiResponse({ status: 400, description: 'Bad Request: Missing or invalid parameters' }),
+        ApiResponse({ status: 404, description: 'Not Found: Chat activity not found' }),
+    );
+}
+
+/**
+ * Swagger documentation decorator for POST v1/mark-read
+ */
+export function ApiMarkMessagesReadDoc() {
+    return applyDecorators(
+        ApiBearerAuth(),
+        ApiOperation({
+            summary: 'Mark customer messages in a chat activity as read',
+            description:
+                'Marks unread customer messages for the given chat_activity_id (or optional message_ids) as read and emits a messages_read SSE event.',
+        }),
+        ApiBody({ type: MarkMessagesReadDto }),
+        ApiResponse({ status: 200, description: 'Messages marked as read' }),
+        ApiResponse({ status: 401, description: 'Unauthorized' }),
+        ApiResponse({ status: 403, description: 'Forbidden: Not assigned to chat' }),
         ApiResponse({ status: 404, description: 'Not Found: Chat activity not found' }),
     );
 }

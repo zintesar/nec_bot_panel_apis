@@ -1,4 +1,4 @@
-import { iterTextMessages } from './whatsapp-webhook.util';
+import { iterTextMessages, iterMessageStatuses } from './whatsapp-webhook.util';
 
 describe('iterTextMessages', () => {
   it('should extract messages from smb_message_echoes sample payload', () => {
@@ -169,6 +169,66 @@ describe('iterTextMessages', () => {
         },
       }),
     ).toEqual([]);
+  });
+});
+
+describe('iterMessageStatuses', () => {
+  it('should extract sent, delivered, read, and failed statuses from webhook payload', () => {
+    const payload = {
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                statuses: [
+                  {
+                    id: 'wamid.1',
+                    status: 'delivered',
+                    timestamp: '1700000100',
+                    recipient_id: '8801700000000',
+                  },
+                  {
+                    id: 'wamid.2',
+                    status: 'read',
+                    timestamp: '1700000200',
+                    recipient_id: '8801700000000',
+                  },
+                  {
+                    id: 'wamid.3',
+                    status: 'unknown_ignored',
+                    timestamp: '1700000300',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(iterMessageStatuses(payload)).toEqual([
+      {
+        messageId: 'wamid.1',
+        status: 'delivered',
+        timestamp: '1700000100',
+        recipientId: '8801700000000',
+        errors: undefined,
+      },
+      {
+        messageId: 'wamid.2',
+        status: 'read',
+        timestamp: '1700000200',
+        recipientId: '8801700000000',
+        errors: undefined,
+      },
+    ]);
+  });
+
+  it('should safely return empty array for null or empty payloads', () => {
+    expect(iterMessageStatuses(null)).toEqual([]);
+    expect(iterMessageStatuses({})).toEqual([]);
   });
 });
 

@@ -20,6 +20,14 @@ export interface ExtractedWhatsAppMessage {
   isEcho?: boolean;
 }
 
+export interface ExtractedWhatsAppStatus {
+  messageId: string;
+  status: 'sent' | 'delivered' | 'read' | 'failed';
+  timestamp: string;
+  recipientId?: string;
+  errors?: any[];
+}
+
 /**
  * LRU In-memory deduplication cache for WhatsApp message IDs.
  * Meta WhatsApp Cloud API webhooks guarantee at-least-once delivery,
@@ -295,4 +303,55 @@ export function iterTextMessages(payload: any): ExtractedWhatsAppMessage[] {
   }
 
   return messages;
+}
+
+/**
+ * Extracts outbound WhatsApp message status updates (sent, delivered, read, failed)
+ * from webhook `value.statuses` arrays without throwing on malformed payloads.
+ */
+export function iterMessageStatuses(payload: any): ExtractedWhatsAppStatus[] {
+  if (!payload || typeof payload !== 'object') {
+    return [];
+  }
+
+  if (Array.isArray(payload)) {
+    return payload.flatMap((item) => iterMessageStatuses(item));
+  }
+
+  const statuses: ExtractedWhatsAppStatus[] = [];
+  const changes = extractChangesFromPayload(payload);
+  const allowedStatuses = new Set(['sent', 'delivered', 'read', 'failed']);
+
+  for (const change of changes) {
+    if (!change || typeof change !== 'object') {
+      continue;
+    }
+
+    const value = change.value || change;
+    if (!value || typeof value !== 'object' || !Array.isArray(value.statuses)) {
+      continue;
+    }
+
+    for (const rawStatus of value.statuses) {
+      if (!rawStatus || typeof rawStatus !== 'object') {
+        continue;
+      }
+
+      const messageId = String(rawStatus.id || '').trim();
+      const status = String(rawStatus.status || '').toLowerCase().trim();
+      if (!messageId || !allowedStatuses.has(status)) {
+        continue;
+      }
+
+      statuses.push({
+        messageId,
+        status: status as ExtractedWhatsAppStatus['status'],
+        timestamp: String(rawStatus.timestamp || ''),
+        recipientId: rawStatus.recipient_id ? String(rawStatus.recipient_id) : undefined,
+        errors: Array.isArray(rawStatus.errors) ? rawStatus.errors : undefined,
+      });
+    }
+  }
+
+  return statuses;
 }

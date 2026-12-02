@@ -1,8 +1,9 @@
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PassportStrategy } from '@nestjs/passport';
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { Inject, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 import { USER_REPOSITORY } from '@config/constants';
 import { UserModel } from '@models/index';
+import { AuthService } from './auth.service';
 
 @Injectable()
 export class RefreshTokenStrategy extends PassportStrategy(
@@ -11,6 +12,7 @@ export class RefreshTokenStrategy extends PassportStrategy(
 ) {
   constructor(
     @Inject(USER_REPOSITORY) private readonly userRepository: typeof UserModel,
+    @Optional() private readonly authService?: AuthService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromBodyField('refresh_token'),
@@ -31,6 +33,18 @@ export class RefreshTokenStrategy extends PassportStrategy(
 
     if (currentVersion !== tokenVersion) {
       throw new UnauthorizedException('Session expired or revoked');
+    }
+
+    if (this.authService) {
+      const active = await this.authService.isSessionActive(
+        userId,
+        payload.session_id,
+      );
+      if (!active) {
+        throw new UnauthorizedException(
+          'Session expired or logged in from another device',
+        );
+      }
     }
 
     const plainUser = user.get({ plain: true });

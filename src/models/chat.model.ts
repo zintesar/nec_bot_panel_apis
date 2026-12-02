@@ -89,6 +89,42 @@ export class ChatModel extends Model {
     field: 'Total_Tokens',
   })
   Total_Tokens: number;
+
+  @Column({
+    type: DataType.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+    field: 'Is_Read',
+  })
+  Is_Read: boolean;
+
+  @Column({
+    type: DataType.DATE,
+    allowNull: true,
+    field: 'Read_At',
+  })
+  Read_At: Date;
+
+  @Column({
+    type: DataType.UUID,
+    allowNull: true,
+    field: 'Read_By',
+  })
+  Read_By: string;
+
+  @Column({
+    type: DataType.STRING(20),
+    allowNull: true,
+    field: 'Delivery_Status',
+  })
+  Delivery_Status: string;
+
+  @Column({
+    type: DataType.DATE,
+    allowNull: true,
+    field: 'Delivered_At',
+  })
+  Delivered_At: Date;
 }
 
 export { ChatModel as Chat };
