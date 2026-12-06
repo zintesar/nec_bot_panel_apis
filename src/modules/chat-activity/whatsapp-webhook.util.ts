@@ -6,6 +6,14 @@ export enum WhatsAppLanguage {
   EN = 'en',
 }
 
+export interface ExtractedWhatsAppMedia {
+  id: string;
+  mimeType?: string;
+  sha256?: string;
+  caption?: string;
+  isVoice?: boolean;
+}
+
 export interface ExtractedWhatsAppMessage {
   from?: string;
   to?: string;
@@ -18,6 +26,7 @@ export interface ExtractedWhatsAppMessage {
   displayPhoneNumber?: string;
   recipient?: string;
   isEcho?: boolean;
+  media?: ExtractedWhatsAppMedia;
 }
 
 export interface ExtractedWhatsAppStatus {
@@ -180,10 +189,10 @@ function buildContactMap(contacts: any): Map<string, string> {
 }
 
 /**
- * Parses and validates an individual text message object.
- * Returns null if the message is non-text, empty, or invalid.
+ * Parses and validates an individual incoming message object (`text`, `image`, or `audio`).
+ * Returns null if the message type is unsupported or required fields are missing.
  */
-function parseTextMessageItem(
+function parseIncomingMessageItem(
   rawMsg: any,
   options: {
     displayPhoneNumber: string;
@@ -191,7 +200,12 @@ function parseTextMessageItem(
     isEcho: boolean;
   },
 ): ExtractedWhatsAppMessage | null {
-  if (!rawMsg || typeof rawMsg !== 'object' || rawMsg.type !== 'text') {
+  if (!rawMsg || typeof rawMsg !== 'object') {
+    return null;
+  }
+
+  const msgType = String(rawMsg.type || '').toLowerCase().trim();
+  if (msgType !== 'text' && msgType !== 'image' && msgType !== 'audio') {
     return null;
   }
 
@@ -199,13 +213,45 @@ function parseTextMessageItem(
 
   const sender = String(rawMsg.from || (isEcho ? displayPhoneNumber : '') || '').trim();
   const recipient = rawMsg.to ? String(rawMsg.to).trim() : undefined;
-  const body = String(rawMsg.text?.body || '').trim();
   const messageId = String(rawMsg.id || '').trim();
   const timestamp = String(rawMsg.timestamp || Math.floor(Date.now() / 1000));
 
-  // Must have a valid sender and message body
-  if (!sender || !body) {
+  if (!sender) {
     return null;
+  }
+
+  let body = '';
+  let media: ExtractedWhatsAppMedia | undefined;
+
+  if (msgType === 'text') {
+    body = String(rawMsg.text?.body || '').trim();
+    if (!body) {
+      return null;
+    }
+  } else if (msgType === 'image') {
+    const mediaId = String(rawMsg.image?.id || '').trim();
+    if (!mediaId) {
+      return null;
+    }
+    const caption = rawMsg.image?.caption ? String(rawMsg.image.caption).trim() : undefined;
+    body = caption || '';
+    media = {
+      id: mediaId,
+      ...(rawMsg.image?.mime_type ? { mimeType: String(rawMsg.image.mime_type) } : {}),
+      ...(rawMsg.image?.sha256 ? { sha256: String(rawMsg.image.sha256) } : {}),
+      ...(caption ? { caption } : {}),
+    };
+  } else if (msgType === 'audio') {
+    const mediaId = String(rawMsg.audio?.id || '').trim();
+    if (!mediaId) {
+      return null;
+    }
+    media = {
+      id: mediaId,
+      ...(rawMsg.audio?.mime_type ? { mimeType: String(rawMsg.audio.mime_type) } : {}),
+      ...(rawMsg.audio?.sha256 ? { sha256: String(rawMsg.audio.sha256) } : {}),
+      isVoice: Boolean(rawMsg.audio?.voice),
+    };
   }
 
   const name =
@@ -220,9 +266,10 @@ function parseTextMessageItem(
     body,
     messageId,
     timestamp,
-    type: 'text',
+    type: msgType,
     name,
     displayPhoneNumber,
+    ...(media ? { media } : {}),
   };
 
   if (recipient) {
@@ -239,19 +286,18 @@ function parseTextMessageItem(
 /**
  * Safely iterates through WhatsApp webhook entries/changes/messages,
  * including incoming messages and smb_message_echoes,
- * filtering and returning text messages only.
+ * returning supported `text`, `image`, and `audio` messages.
  *
- * Safely ignores statuses (sent/delivered/read) and non-text messages without throwing errors.
+ * Safely ignores statuses (sent/delivered/read) and unsupported message types without throwing.
  */
-export function iterTextMessages(payload: any): ExtractedWhatsAppMessage[] {
+export function iterIncomingMessages(payload: any): ExtractedWhatsAppMessage[] {
   if (!payload || typeof payload !== 'object') {
     return [];
   }
 
   if (Array.isArray(payload)) {
-    return payload.flatMap((item) => iterTextMessages(item));
+    return payload.flatMap((item) => iterIncomingMessages(item));
   }
-
 
   const messages: ExtractedWhatsAppMessage[] = [];
   const changes = extractChangesFromPayload(payload);
@@ -273,14 +319,12 @@ export function iterTextMessages(payload: any): ExtractedWhatsAppMessage[] {
 
     // 1. Process regular incoming messages (value.messages)
     const incomingMessages = Array.isArray(value.messages) ? value.messages : [];
-
     for (const rawMsg of incomingMessages) {
-      const parsed = parseTextMessageItem(rawMsg, {
+      const parsed = parseIncomingMessageItem(rawMsg, {
         displayPhoneNumber,
         contactMap,
         isEcho: isEchoField,
       });
-
       if (parsed) {
         messages.push(parsed);
       }
@@ -288,14 +332,12 @@ export function iterTextMessages(payload: any): ExtractedWhatsAppMessage[] {
 
     // 2. Process SMB message echoes (value.message_echoes)
     const echoMessages = Array.isArray(value.message_echoes) ? value.message_echoes : [];
-
     for (const rawMsg of echoMessages) {
-      const parsed = parseTextMessageItem(rawMsg, {
+      const parsed = parseIncomingMessageItem(rawMsg, {
         displayPhoneNumber,
         contactMap,
         isEcho: true,
       });
-
       if (parsed) {
         messages.push(parsed);
       }
@@ -303,6 +345,13 @@ export function iterTextMessages(payload: any): ExtractedWhatsAppMessage[] {
   }
 
   return messages;
+}
+
+/**
+ * Backwards-compatible helper returning text messages only.
+ */
+export function iterTextMessages(payload: any): ExtractedWhatsAppMessage[] {
+  return iterIncomingMessages(payload).filter((msg) => msg.type === 'text');
 }
 
 /**

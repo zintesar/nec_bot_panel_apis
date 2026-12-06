@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ChatActivityController } from './chat-activity.controller';
+import { MediaController } from './media.controller';
 import { ChatActivityService } from './chat-activity.service';
 import { ChatBotService } from './chat-bot.service';
 import { chatActivityProviders } from './chat-activity.providers';
@@ -19,7 +20,7 @@ import { WhatsAppModule } from '../whatsapp/whatsapp.module';
     ChatSessionModule,
     WhatsAppModule,
   ],
-  controllers: [ChatActivityController],
+  controllers: [ChatActivityController, MediaController],
   providers: [ChatActivityService, ChatBotService, ...chatActivityProviders],
   exports: [ChatActivityService, ChatBotService],
 })

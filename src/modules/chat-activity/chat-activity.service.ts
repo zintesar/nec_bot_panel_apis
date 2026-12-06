@@ -31,6 +31,8 @@ import {
 } from 'src/dto';
 import { ExtractedWhatsAppStatus } from './whatsapp-webhook.util';
 import { randomUUID } from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import { Op } from 'sequelize';
 import { winstonLog } from '@config/winstonLog';
 import moment from 'moment-timezone';
@@ -73,18 +75,22 @@ export class ChatActivityService {
     }
 
     /**
-     * Processes an individual inbound WhatsApp text message received via Meta webhook:
-     * 1. Resolves/registers the customer in CustomerModel.
-     * 2. Retrieves or initiates the conversation session in ChatActivityModel.
-     * 3. Saves the customer's incoming message to the Chats table.
-     * 4. Forwards message text to the external ChatBot API with session metadata.
-     * 5. Sends the bot's generated answer back to the customer via Meta WhatsApp Cloud API.
-     *
-     * @param msg - Extracted WhatsApp message metadata and text content
-     * @returns Processing summary containing saved chat, bot response, and outbound delivery info
+     * Backwards-compatible alias for `processWhatsAppMessage`.
      */
     async processWhatsAppTextMessage(msg: ExtractedWhatsAppMessage): Promise<any> {
-        const timerLabel = `processWhatsAppTextMessage:${msg.messageId || randomUUID()}`;
+        return this.processWhatsAppMessage(msg);
+    }
+
+    /**
+     * Processes an individual inbound WhatsApp message (`text`, `image`, or `audio`) received via Meta webhook:
+     * 1. Resolves/registers the customer and active session.
+     * 2. Downloads inbound media (if image/audio) to mounted MinIO storage.
+     * 3. Saves the customer's incoming message to the Chats table and emits SSE `new_message`.
+     * 4. Forwards message text / media marker to the external ChatBot API.
+     * 5. Sends the bot's generated answer back to the customer via Meta WhatsApp Cloud API.
+     */
+    async processWhatsAppMessage(msg: ExtractedWhatsAppMessage): Promise<any> {
+        const timerLabel = `processWhatsAppMessage:${msg.messageId || randomUUID()}`;
         console.time(timerLabel);
         try {
             // -------------------------------------------------------------------------
@@ -101,13 +107,41 @@ export class ChatActivityService {
             };
 
             const detectedLang = detectLanguageFromText(msg.body);
-            winstonLog.info(`WhatsApp input [${msg.messageId}] (${detectedLang || 'default'}): ${msg.body}`);
+            winstonLog.info(`WhatsApp input [${msg.messageId}] (${msg.type}, ${detectedLang || 'default'}): ${msg.body || '[media]'}`);
 
             // -------------------------------------------------------------------------
             // STEP 2 & 3: Resolve Customer & Active Session (Redis cache -> DB fallback)
             // -------------------------------------------------------------------------
             const { customer, chatActivity, activityId: newActivityId } =
                 await this.chatSessionService.resolveCustomerAndSession(customerInfo, cleanDigits);
+
+            const resolvedActivityId = chatActivity.Activity_Id || newActivityId;
+            const isMedia = (msg.type === 'image' || msg.type === 'audio') && Boolean(msg.media?.id);
+
+            let downloadedMedia: {
+                filePath: string;
+                fileSlug?: string;
+                relativeKey: string;
+                mediaBaseUrl?: string | null;
+                mediaUrl: string | null;
+                mimeType: string;
+                sha256: string;
+                size: number;
+            } | null = null;
+
+            if (isMedia && msg.media?.id) {
+                try {
+                    downloadedMedia = await this.whatsAppService.downloadMedia(
+                        msg.media.id,
+                        resolvedActivityId,
+                        msg.messageId,
+                    );
+                } catch (mediaErr: any) {
+                    winstonLog.error(
+                        `Failed to download WhatsApp media [${msg.media.id}] for message [${msg.messageId}]: ${mediaErr?.message || mediaErr}`,
+                    );
+                }
+            }
 
             // -------------------------------------------------------------------------
             // STEP 4 & 5: Save inbound message (early return on echo) & call ChatBot API in parallel
@@ -118,18 +152,29 @@ export class ChatActivityService {
 
             const fromStr = String(msg.from || msg.sender || '').trim();
             const toStr = String(msg.to || msg.recipient || (msg.isEcho ? '' : (msg.displayPhoneNumber || ''))).trim();
+            const fallbackMediaContent = msg.type === 'image' ? '[Image]' : msg.type === 'audio' ? '[Audio]' : '';
 
             const chatEntry = {
                 Id: randomUUID(),
-                Activity_Id: chatActivity.Activity_Id || newActivityId,
+                Activity_Id: resolvedActivityId,
                 From: fromStr,
                 To: toStr,
                 Timestamp: messageTimestamp,
                 Type: msg.type || 'text',
-                Content: msg.body,
+                Content: msg.body || fallbackMediaContent,
                 Message_Id: msg.messageId,
                 User_type: 'customer',
                 Is_Read: false,
+                ...(isMedia
+                    ? {
+                        Media_Id: msg.media?.id || null,
+                        Media_Url: downloadedMedia?.fileSlug || downloadedMedia?.relativeKey || null,
+                        Media_Mime_Type: downloadedMedia?.mimeType || msg.media?.mimeType || null,
+                        Media_Sha256: downloadedMedia?.sha256 || msg.media?.sha256 || null,
+                        Media_Size: downloadedMedia?.size ?? null,
+                        Is_Voice: msg.type === 'audio' ? Boolean(msg.media?.isVoice) : null,
+                    }
+                    : {}),
             };
 
             if (msg.isEcho) {
@@ -143,17 +188,24 @@ export class ChatActivityService {
             if (chatActivity.Status === ChatActivityStatus.HUMAN_ACTIVE) {
                 const targetAgentIds = chatActivity.Agent_Id ? [chatActivity.Agent_Id] : null;
                 const customerDisplayName = customer.Name || customerPhone;
-                const truncatedBody = msg.body
-                    ? (msg.body.length > 120 ? `${msg.body.substring(0, 117)}...` : msg.body)
-                    : 'New customer message received.';
+                let pushBody: string;
+                if (msg.type === 'image') {
+                    pushBody = `📷 Image${msg.body ? `: ${msg.body}` : ''}`;
+                } else if (msg.type === 'audio') {
+                    pushBody = msg.media?.isVoice ? '🎤 Voice message' : '🎵 Audio message';
+                } else {
+                    pushBody = msg.body
+                        ? (msg.body.length > 120 ? `${msg.body.substring(0, 117)}...` : msg.body)
+                        : 'New customer message received.';
+                }
 
                 this.webPushService.sendPushNotificationToAgents(targetAgentIds, {
                     title: `💬 New message from ${customerDisplayName}`,
-                    body: truncatedBody,
-                    tag: `chat-${chatActivity.Activity_Id || newActivityId}`,
+                    body: pushBody,
+                    tag: `chat-${resolvedActivityId}`,
                     data: {
-                        url: `/chat/${chatActivity.Activity_Id || newActivityId}`,
-                        activityId: chatActivity.Activity_Id || newActivityId,
+                        url: `/chat/${resolvedActivityId}`,
+                        activityId: resolvedActivityId,
                         customerName: customerDisplayName,
                         customerPhone,
                     },
@@ -170,7 +222,7 @@ export class ChatActivityService {
                 const chat = await this.chatRepository.create(chatEntry);
                 this.emitChatEvent(chatEntry.Activity_Id, 'new_message', chat);
                 winstonLog.info(
-                    `Skipping ChatBot API for message [${msg.messageId}] because session [${chatActivity.Activity_Id || newActivityId}] is in status [${chatActivity.Status}]`,
+                    `Skipping ChatBot API for message [${msg.messageId}] because session [${resolvedActivityId}] is in status [${chatActivity.Status}]`,
                 );
                 return { incomingChat: chat };
             }
@@ -178,10 +230,24 @@ export class ChatActivityService {
             // -------------------------------------------------------------------------
             // STEP 6: Persist incoming message & call ChatBot API concurrently
             // -------------------------------------------------------------------------
+            const botMessageText =
+                msg.body ||
+                (msg.type === 'image'
+                    ? '[Customer sent an image]'
+                    : msg.type === 'audio'
+                        ? (msg.media?.isVoice ? '[Customer sent a voice message]' : '[Customer sent an audio message]')
+                        : '');
+
             const botPayload = {
-                message: msg.body,
-                session_id: String(chatActivity.Activity_Id || newActivityId),
+                message: botMessageText,
+                session_id: String(resolvedActivityId),
                 language: detectedLang || 'en',
+                ...(isMedia
+                    ? {
+                        media_type: msg.type,
+                        ...(downloadedMedia?.mediaUrl ? { media_url: downloadedMedia.mediaUrl } : {}),
+                    }
+                    : {}),
             };
 
             winstonLog.info(`Calling ChatBot API for incoming message [${msg.messageId}], session [${botPayload.session_id}]`);
@@ -369,6 +435,17 @@ export class ChatActivityService {
      * @param status - Optional status filter (name or numeric code: 0, 1, 2, 3)
      * @returns Paginated chat activity list and metadata
      */
+    private getMediaBaseUrl(): string {
+        const raw = (
+            process.env.MEDIA_BASE_URL ||
+            process.env.MINIO_MEDIA_BASE_URL ||
+            '/nbapi/media'
+        )
+            .trim()
+            .replace(/\/+$/, '');
+        return raw || '/nbapi/media';
+    }
+
     async getChatList(page: number, limit: number, status?: string): Promise<any> {
         // Step 1: Map status criteria to numeric codes (0=WAITING, 1=RESOLVED, 2=AI ACTIVE, 3=HUMAN ACTIVE)
         let statusFilter: any;
@@ -474,6 +551,7 @@ export class ChatActivityService {
             // Step 6: Return formatted pagination response
             return {
                 success: true,
+                media_base_url: this.getMediaBaseUrl(),
                 data: formattedResult,
                 pagination: {
                     page: pageNum,
@@ -542,6 +620,7 @@ export class ChatActivityService {
             if (userRole === 'admin') {
                 return {
                     success: true,
+                    media_base_url: this.getMediaBaseUrl(),
                     data: chatActivity,
                 };
             }
@@ -559,6 +638,7 @@ export class ChatActivityService {
 
                 return {
                     success: true,
+                    media_base_url: this.getMediaBaseUrl(),
                     data: chatActivity,
                 };
             }
@@ -879,5 +959,63 @@ export class ChatActivityService {
                 );
             }
         }
+    }
+
+    /**
+     * Resolves and authorizes an inbound WhatsApp media file for streaming.
+     * Enforces chat-level RBAC via `getChatDetails` and guards against path traversal.
+     */
+    async getMediaFilePath(
+        activityId: string,
+        fileName: string,
+        currentUser: any,
+    ): Promise<{ filePath: string; mimeType: string | null }> {
+        if (!activityId || !fileName) {
+            throw new BadRequestException('Activity ID and file name are required');
+        }
+
+        // Reject path-traversal attempts before sanitizing
+        if (
+            fileName.includes('..') ||
+            fileName.includes('/') ||
+            fileName.includes('\\') ||
+            activityId.includes('..') ||
+            activityId.includes('/') ||
+            activityId.includes('\\')
+        ) {
+            throw new BadRequestException('Invalid media path');
+        }
+
+        // Reuse getChatDetails RBAC and existence check
+        await this.getChatDetails(activityId, currentUser);
+
+        const mediaRoot = path.resolve(
+            (process.env.WHATSAPP_MEDIA_DIR || './uploads/whatsapp-media').trim(),
+        );
+        const safeActivityId = activityId.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const safeFileName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const resolvedPath = path.resolve(mediaRoot, safeActivityId, safeFileName);
+
+        if (!resolvedPath.startsWith(mediaRoot + path.sep)) {
+            throw new BadRequestException('Invalid media path');
+        }
+
+        try {
+            await fs.promises.access(resolvedPath, fs.constants.R_OK);
+        } catch {
+            throw new NotFoundException('Media file not found');
+        }
+
+        const chat = await this.chatRepository.findOne({
+            where: {
+                Activity_Id: activityId,
+                Media_Url: `${safeActivityId}/${safeFileName}`,
+            },
+        });
+
+        return {
+            filePath: resolvedPath,
+            mimeType: chat?.Media_Mime_Type || null,
+        };
     }
 }

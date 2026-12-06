@@ -990,4 +990,169 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
       );
     });
   });
+
+  describe('Inbound WhatsApp Media (image & audio)', () => {
+    it('should download image media, save MinIO Media_Url, and format push notification when HUMAN_ACTIVE', async () => {
+      const whatsAppSvc = service['whatsAppService'];
+      jest.spyOn(whatsAppSvc, 'downloadMedia').mockResolvedValueOnce({
+        filePath: '/mnt/minio/nec-bot/act-media-1/wamid-img-1.jpg',
+        fileSlug: 'act-media-1/wamid-img-1.jpg',
+        relativeKey: 'act-media-1/wamid-img-1.jpg',
+        mediaBaseUrl: 'https://minio.example.com/nec-bot',
+        mediaUrl: 'https://minio.example.com/nec-bot/act-media-1/wamid-img-1.jpg',
+        mimeType: 'image/jpeg',
+        sha256: 'abc123',
+        size: 1024,
+      });
+
+      mockCustomerRepo.findOne.mockResolvedValueOnce({
+        Id: 'cust-media-1',
+        Name: 'Alice',
+        Phone_Number: '8801711111111',
+        WhatsApp_Id: 8801711111111,
+      });
+      mockChatActivityRepo.findOne.mockResolvedValueOnce({
+        Activity_Id: 'act-media-1',
+        Customer_Id: 'cust-media-1',
+        Agent_Id: 'agent-1',
+        Status: 3, // HUMAN_ACTIVE
+      });
+      mockChatRepo.create.mockResolvedValueOnce({
+        Id: 'chat-media-1',
+        Type: 'image',
+        Media_Url: 'https://minio.example.com/nec-bot/act-media-1/wamid-img-1.jpg',
+      });
+
+      const res = await service.processWhatsAppMessage({
+        sender: '8801711111111',
+        body: 'Check this',
+        messageId: 'wamid-img-1',
+        timestamp: '1700000100',
+        type: 'image',
+        media: { id: 'media-img-1', mimeType: 'image/jpeg' },
+      });
+
+      expect(whatsAppSvc.downloadMedia).toHaveBeenCalledWith(
+        'media-img-1',
+        'act-media-1',
+        'wamid-img-1',
+      );
+      expect(mockChatRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          Type: 'image',
+          Content: 'Check this',
+          Media_Id: 'media-img-1',
+          Media_Url: 'act-media-1/wamid-img-1.jpg',
+          Media_Size: 1024,
+        }),
+      );
+      expect(mockWebPushService.sendPushNotificationToAgents).toHaveBeenCalledWith(
+        ['agent-1'],
+        expect.objectContaining({ body: '📷 Image: Check this' }),
+      );
+      expect(res.incomingChat.Id).toBe('chat-media-1');
+    });
+
+    it('should still persist audio message with Media_Url null when downloadMedia fails', async () => {
+      const whatsAppSvc = service['whatsAppService'];
+      jest
+        .spyOn(whatsAppSvc, 'downloadMedia')
+        .mockRejectedValueOnce(new Error('Meta API timeout'));
+
+      mockCustomerRepo.findOne.mockResolvedValueOnce({
+        Id: 'cust-media-2',
+        Name: 'Bob',
+        Phone_Number: '8801722222222',
+        WhatsApp_Id: 8801722222222,
+      });
+      mockChatActivityRepo.findOne.mockResolvedValueOnce({
+        Activity_Id: 'act-media-2',
+        Customer_Id: 'cust-media-2',
+        Agent_Id: 'agent-1',
+        Status: 3, // HUMAN_ACTIVE
+      });
+      mockChatRepo.create.mockResolvedValueOnce({
+        Id: 'chat-media-2',
+        Type: 'audio',
+        Media_Url: null,
+      });
+
+      await service.processWhatsAppMessage({
+        sender: '8801722222222',
+        body: '',
+        messageId: 'wamid-aud-1',
+        timestamp: '1700000200',
+        type: 'audio',
+        media: { id: 'media-aud-1', mimeType: 'audio/ogg', isVoice: true },
+      });
+
+      expect(mockChatRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          Type: 'audio',
+          Content: '[Audio]',
+          Media_Id: 'media-aud-1',
+          Media_Url: null,
+          Is_Voice: true,
+        }),
+      );
+    });
+  });
+
+  describe('getMediaFilePath (Authenticated Media Serving)', () => {
+    it('should resolve filePath and mimeType for authorized admin', async () => {
+      const fs = require('fs');
+      const os = require('os');
+      const path = require('path');
+      const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'nec-media-serve-'));
+      process.env.WHATSAPP_MEDIA_DIR = tempRoot;
+
+      const actDir = path.join(tempRoot, 'act-serve-1');
+      await fs.promises.mkdir(actDir, { recursive: true });
+      const filePath = path.join(actDir, 'wamid.1.jpg');
+      await fs.promises.writeFile(filePath, Buffer.from('img-bytes'));
+
+      mockChatActivityRepo.findOne.mockResolvedValueOnce({
+        Activity_Id: 'act-serve-1',
+        Status: 3,
+      });
+      mockChatRepo.findOne.mockResolvedValueOnce({
+        Media_Mime_Type: 'image/jpeg',
+      });
+
+      const res = await service.getMediaFilePath('act-serve-1', 'wamid.1.jpg', {
+        id: 'admin-1',
+        user_type: 'admin',
+      });
+
+      await fs.promises.rm(tempRoot, { recursive: true, force: true });
+
+      expect(res).toEqual({
+        filePath,
+        mimeType: 'image/jpeg',
+      });
+    });
+
+    it('should reject path traversal attempts with BadRequestException', async () => {
+      await expect(
+        service.getMediaFilePath('act-serve-1', '../secret.txt', {
+          id: 'admin-1',
+          user_type: 'admin',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw NotFoundException when media file does not exist on disk', async () => {
+      mockChatActivityRepo.findOne.mockResolvedValueOnce({
+        Activity_Id: 'act-serve-2',
+        Status: 3,
+      });
+
+      await expect(
+        service.getMediaFilePath('act-serve-2', 'missing.jpg', {
+          id: 'admin-1',
+          user_type: 'admin',
+        }),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
 });

@@ -33,11 +33,12 @@ import {
 import { JwtAuthGuard, skipModule } from '../../middleware/guards';
 import { AuthService } from '../auth/auth.service';
 import { ChatActivityService } from './chat-activity.service';
+import { verifyBearerOrQueryToken } from './token.util';
 import {
     SeenMessageIds,
     isSignatureValid,
+    iterIncomingMessages,
     iterMessageStatuses,
-    iterTextMessages,
 } from './whatsapp-webhook.util';
 import {
     ApiIncomingWebhookDoc,
@@ -87,19 +88,19 @@ export class ChatActivityController {
                 return res.status(HttpStatus.FORBIDDEN).send('Forbidden');
             }
 
-            // 2. Extract and iterate over incoming text messages & delivery/read statuses
-            const textMessages = iterTextMessages(chatActivityDto);
+            // 2. Extract and iterate over incoming messages (text, image, audio) & delivery/read statuses
+            const incomingMessages = iterIncomingMessages(chatActivityDto);
             const messageStatuses = iterMessageStatuses(chatActivityDto);
 
             // 3. Process messages asynchronously with deduplication
-            for (const msg of textMessages) {
+            for (const msg of incomingMessages) {
                 if (!this.seenMessages.remember(msg.messageId)) {
                     winstonLog.info(`Ignoring duplicate WhatsApp message ${msg.messageId}`);
                     continue;
                 }
 
                 // Process in background without blocking Meta webhook response
-                this.chatActivityService.processWhatsAppTextMessage(msg).catch((err) => {
+                this.chatActivityService.processWhatsAppMessage(msg).catch((err) => {
                     winstonLog.error(`Error processing WhatsApp message ${msg.messageId}: ${err?.message || err}`);
                 });
             }
@@ -171,33 +172,12 @@ export class ChatActivityController {
             throw new BadRequestException('Chat activity ID is required');
         }
 
-        const bearerToken = authHeader?.startsWith('Bearer ')
-            ? authHeader.slice(7).trim()
-            : '';
-        const token = bearerToken || queryToken?.trim();
-
-        if (!token || !this.jwtService) {
-            throw new UnauthorizedException('Authentication token is required');
-        }
-
-        let user: any;
-        try {
-            user = await this.jwtService.verifyAsync(token);
-        } catch {
-            throw new UnauthorizedException('Invalid or expired token');
-        }
-
-        if (this.authService) {
-            const active = await this.authService.isSessionActive(
-                user.user_id || user.id,
-                user.session_id,
-            );
-            if (!active) {
-                throw new UnauthorizedException(
-                    'Session expired or logged in from another device',
-                );
-            }
-        }
+        const user = await verifyBearerOrQueryToken(
+            this.jwtService,
+            this.authService,
+            authHeader,
+            queryToken,
+        );
 
         // Reuse getChatDetails RBAC and existence check before opening the stream
         await this.chatActivityService.getChatDetails(id, user);

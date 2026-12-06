@@ -1,6 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { ChatActivityController } from './chat-activity.controller';
 import { ChatActivityService } from './chat-activity.service';
+import { AuthService } from '../auth/auth.service';
 
 describe('ChatActivityController', () => {
   let controller: ChatActivityController;
@@ -15,15 +18,35 @@ describe('ChatActivityController', () => {
     botLogin: jest.fn(),
     callBotApi: jest.fn(),
     setPriority: jest.fn(),
+    getMediaFilePath: jest.fn(),
+  };
+
+  const mockJwtService = {
+    verifyAsync: jest.fn(),
+  };
+
+  const mockAuthService = {
+    isSessionActive: jest.fn().mockResolvedValue(true),
   };
 
   beforeEach(async () => {
+    jest.clearAllMocks();
+    mockAuthService.isSessionActive.mockResolvedValue(true);
+
     const module: TestingModule = await Test.createTestingModule({
       controllers: [ChatActivityController],
       providers: [
         {
           provide: ChatActivityService,
           useValue: mockChatActivityService,
+        },
+        {
+          provide: JwtService,
+          useValue: mockJwtService,
+        },
+        {
+          provide: AuthService,
+          useValue: mockAuthService,
         },
       ],
     }).compile();

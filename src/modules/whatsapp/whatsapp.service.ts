@@ -5,7 +5,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import * as https from 'https';
 import axios from 'axios';
 import { Op } from 'sequelize';
@@ -251,15 +253,7 @@ export class WhatsAppService {
 
     // 5. Prepare Meta WhatsApp Cloud API credentials
     const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
-    let accessToken = (
-      process.env.WHATSAPP_ACCESS_TOKEN ||
-      process.env.WHATSAPP_TOKEN ||
-      ''
-    ).trim();
-    accessToken = accessToken.replace(/^[\\"'`\s]+|[\\"'`\s]+$/g, '');
-    if (accessToken.toLowerCase().startsWith('bearer ')) {
-      accessToken = accessToken.slice(7).trim();
-    }
+    const accessToken = this.getSanitizedAccessToken();
     const apiVersion = (process.env.WHATSAPP_API_VERSION || 'v21.0').trim();
 
     if (!phoneNumberId) {
@@ -380,6 +374,147 @@ export class WhatsAppService {
           phoneNumber: recipient.Phone_Number,
         },
       },
+    };
+  }
+
+  private getSanitizedAccessToken(): string {
+    let accessToken = (
+      process.env.WHATSAPP_ACCESS_TOKEN ||
+      process.env.WHATSAPP_TOKEN ||
+      ''
+    ).trim();
+    accessToken = accessToken.replace(/^[\\"'`\s]+|[\\"'`\s]+$/g, '');
+    if (accessToken.toLowerCase().startsWith('bearer ')) {
+      accessToken = accessToken.slice(7).trim();
+    }
+    return accessToken;
+  }
+
+  private mapMimeTypeToExtension(mimeType?: string): string {
+    const normalized = String(mimeType || '').split(';')[0].trim().toLowerCase();
+    const mimeMap: Record<string, string> = {
+      'image/jpeg': '.jpg',
+      'image/jpg': '.jpg',
+      'image/png': '.png',
+      'image/webp': '.webp',
+      'image/gif': '.gif',
+      'audio/ogg': '.ogg',
+      'audio/opus': '.opus',
+      'audio/mpeg': '.mp3',
+      'audio/mp3': '.mp3',
+      'audio/aac': '.aac',
+      'audio/mp4': '.m4a',
+      'audio/m4a': '.m4a',
+      'audio/amr': '.amr',
+    };
+    return mimeMap[normalized] || '.bin';
+  }
+
+  /**
+   * Two-step Meta Cloud API media download:
+   * 1. Fetches temporary media URL + metadata by mediaId.
+   * 2. Downloads binary bytes, validates size & SHA-256, writes to mounted MinIO directory,
+   *    and returns the constructed MinIO object URL.
+   */
+  async downloadMedia(
+    mediaId: string,
+    activityId: string,
+    messageId: string,
+  ): Promise<{
+    filePath: string;
+    fileSlug: string;
+    relativeKey: string;
+    mediaBaseUrl: string | null;
+    mediaUrl: string | null;
+    mimeType: string;
+    sha256: string;
+    size: number;
+  }> {
+    const accessToken = this.getSanitizedAccessToken();
+    if (!accessToken) {
+      throw new BadRequestException('WHATSAPP_ACCESS_TOKEN is not configured');
+    }
+
+    const apiVersion = (process.env.WHATSAPP_API_VERSION || 'v21.0').trim();
+    const maxBytes = Number(process.env.WHATSAPP_MEDIA_MAX_BYTES) || 16777216;
+    const mediaDir = (process.env.WHATSAPP_MEDIA_DIR || './uploads/whatsapp-media').trim();
+    const minioBaseUrl = (
+      process.env.MEDIA_BASE_URL ||
+      process.env.MINIO_MEDIA_BASE_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+
+    // Step A: Fetch media download URL & metadata
+    const metaUrl = `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(mediaId)}`;
+    const metaRes = await axios.get(metaUrl, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    const { url: downloadUrl, mime_type: mimeType, sha256, file_size: fileSize } =
+      metaRes.data || {};
+    if (!downloadUrl) {
+      throw new BadRequestException(`Meta media metadata missing download URL for ${mediaId}`);
+    }
+
+    // Step B: Validate declared size
+    if (fileSize && Number(fileSize) > maxBytes) {
+      throw new BadRequestException(
+        `Media size (${fileSize} bytes) exceeds limit (${maxBytes} bytes)`,
+      );
+    }
+
+    // Step C: Download binary payload
+    const binaryRes = await axios.get(downloadUrl, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      responseType: 'arraybuffer',
+    });
+
+    const buffer = Buffer.isBuffer(binaryRes.data)
+      ? binaryRes.data
+      : Buffer.from(binaryRes.data);
+
+    if (buffer.length > maxBytes) {
+      throw new BadRequestException(
+        `Downloaded media (${buffer.length} bytes) exceeds limit (${maxBytes} bytes)`,
+      );
+    }
+
+    // Step D: Verify SHA-256 checksum if provided by Meta
+    const actualSha256 = createHash('sha256').update(buffer).digest('hex');
+    if (sha256 && actualSha256.toLowerCase() !== String(sha256).toLowerCase()) {
+      throw new BadRequestException(`Media SHA-256 checksum mismatch for ${mediaId}`);
+    }
+
+    // Step E: Persist to mounted MinIO storage directory
+    const safeActivityId = String(activityId || 'unknown').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeMessageId = String(messageId || randomUUID()).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const ext = this.mapMimeTypeToExtension(mimeType);
+    const fileName = `${safeMessageId}${ext}`;
+    const fileSlug = `${safeActivityId}/${fileName}`;
+    const targetDir = path.resolve(mediaDir, safeActivityId);
+    const filePath = path.join(targetDir, fileName);
+
+    await fs.promises.mkdir(targetDir, { recursive: true });
+    await fs.promises.writeFile(filePath, buffer);
+
+    const mediaBaseUrl = minioBaseUrl || null;
+    const mediaUrl = mediaBaseUrl ? `${mediaBaseUrl}/${fileSlug}` : null;
+
+    winstonLog.info(
+      `Saved WhatsApp media [${mediaId}] (${buffer.length} bytes) to ${filePath}`,
+    );
+
+    return {
+      filePath,
+      fileSlug,
+      relativeKey: fileSlug,
+      mediaBaseUrl,
+      mediaUrl,
+      mimeType: mimeType || 'application/octet-stream',
+      sha256: actualSha256,
+      size: buffer.length,
     };
   }
 }

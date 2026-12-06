@@ -263,3 +263,28 @@ export function ApiMarkMessagesReadDoc() {
     );
 }
 
+/**
+ * Swagger documentation decorator for GET v1/media/:activityId/:fileName
+ */
+export function ApiGetMediaDoc() {
+    return applyDecorators(
+        ApiBearerAuth(),
+        ApiOperation({
+            summary: 'Stream an inbound WhatsApp image or audio file',
+            description:
+                'Validates JWT (via Authorization Bearer header or ?token= query parameter) and chat-level RBAC, then streams the media file with Content-Type and HTTP Range support.',
+        }),
+        ApiParam({ name: 'activityId', description: 'Chat activity UUID' }),
+        ApiParam({ name: 'fileName', description: 'Stored media file name (e.g. wamid.123.jpg)' }),
+        ApiQuery({
+            name: 'token',
+            required: false,
+            description: 'JWT access token (for browser <img>/<audio> tags)',
+        }),
+        ApiResponse({ status: 200, description: 'Media file streamed successfully' }),
+        ApiResponse({ status: 401, description: 'Unauthorized' }),
+        ApiResponse({ status: 403, description: 'Forbidden: Not assigned to chat' }),
+        ApiResponse({ status: 404, description: 'Not Found: Media file not found' }),
+    );
+}
+

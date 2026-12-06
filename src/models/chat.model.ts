@@ -125,6 +125,48 @@ export class ChatModel extends Model {
     field: 'Delivered_At',
   })
   Delivered_At: Date;
+
+  @Column({
+    type: DataType.STRING(255),
+    allowNull: true,
+    field: 'Media_Id',
+  })
+  Media_Id: string;
+
+  @Column({
+    type: DataType.TEXT,
+    allowNull: true,
+    field: 'Media_Url',
+  })
+  Media_Url: string;
+
+  @Column({
+    type: DataType.STRING(100),
+    allowNull: true,
+    field: 'Media_Mime_Type',
+  })
+  Media_Mime_Type: string;
+
+  @Column({
+    type: DataType.STRING(128),
+    allowNull: true,
+    field: 'Media_Sha256',
+  })
+  Media_Sha256: string;
+
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+    field: 'Media_Size',
+  })
+  Media_Size: number;
+
+  @Column({
+    type: DataType.BOOLEAN,
+    allowNull: true,
+    field: 'Is_Voice',
+  })
+  Is_Voice: boolean;
 }
 
 export { ChatModel as Chat };

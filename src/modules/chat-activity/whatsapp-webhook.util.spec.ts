@@ -1,4 +1,8 @@
-import { iterTextMessages, iterMessageStatuses } from './whatsapp-webhook.util';
+import {
+  iterTextMessages,
+  iterIncomingMessages,
+  iterMessageStatuses,
+} from './whatsapp-webhook.util';
 
 describe('iterTextMessages', () => {
   it('should extract messages from smb_message_echoes sample payload', () => {
@@ -229,6 +233,111 @@ describe('iterMessageStatuses', () => {
   it('should safely return empty array for null or empty payloads', () => {
     expect(iterMessageStatuses(null)).toEqual([]);
     expect(iterMessageStatuses({})).toEqual([]);
+  });
+});
+
+describe('iterIncomingMessages (media support)', () => {
+  it('should extract image messages with caption and metadata', () => {
+    const payload = {
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                metadata: { display_phone_number: '16505551111' },
+                contacts: [{ profile: { name: 'Alice' }, wa_id: '8801711111111' }],
+                messages: [
+                  {
+                    from: '8801711111111',
+                    id: 'wamid.img.1',
+                    timestamp: '1700000100',
+                    type: 'image',
+                    image: {
+                      id: 'media-img-123',
+                      mime_type: 'image/jpeg',
+                      sha256: 'abc123sha',
+                      caption: 'Receipt screenshot',
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(iterIncomingMessages(payload)).toEqual([
+      {
+        from: '8801711111111',
+        sender: '8801711111111',
+        body: 'Receipt screenshot',
+        messageId: 'wamid.img.1',
+        timestamp: '1700000100',
+        type: 'image',
+        name: 'Alice',
+        displayPhoneNumber: '16505551111',
+        media: {
+          id: 'media-img-123',
+          mimeType: 'image/jpeg',
+          sha256: 'abc123sha',
+          caption: 'Receipt screenshot',
+        },
+      },
+    ]);
+  });
+
+  it('should extract audio and voice note messages', () => {
+    const payload = {
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                metadata: { display_phone_number: '16505551111' },
+                messages: [
+                  {
+                    from: '8801711111111',
+                    id: 'wamid.aud.1',
+                    timestamp: '1700000200',
+                    type: 'audio',
+                    audio: {
+                      id: 'media-aud-456',
+                      mime_type: 'audio/ogg; codecs=opus',
+                      sha256: 'def456sha',
+                      voice: true,
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(iterIncomingMessages(payload)).toEqual([
+      {
+        from: '8801711111111',
+        sender: '8801711111111',
+        body: '',
+        messageId: 'wamid.aud.1',
+        timestamp: '1700000200',
+        type: 'audio',
+        name: '',
+        displayPhoneNumber: '16505551111',
+        media: {
+          id: 'media-aud-456',
+          mimeType: 'audio/ogg; codecs=opus',
+          sha256: 'def456sha',
+          isVoice: true,
+        },
+      },
+    ]);
   });
 });
 
