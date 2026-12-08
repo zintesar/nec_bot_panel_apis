@@ -1,6 +1,6 @@
 # NEC Bot — Completed Project Tasks
 
-> Generated from repository git history (`1b66cbb` → `04b2002`) and current workspace state (`2026-12-06`).
+> Generated from repository git history (`1b66cbb` → `04b2002`) and current workspace state (`2026-12-07`).
 
 | # | Task / Feature | Start Date | End Date | Status | Reference |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -38,3 +38,4 @@
 | 20 | WhatsApp Media Receive (inbound `image` & `audio`/voice notes, mounted MinIO storage write, `MINIO_MEDIA_BASE_URL` in `Media_Url`, SSE & unit tests) | 2026-12-02 | 2026-12-03 | Done *(pending DB migration)* | `spec/whatsapp-media-receive/` |
 | 21 | Split `Media_Url` into Base URL & File Slug (`Media_Url` stores `{activityId}/{fileName}` slug; `media_base_url` returned in `chat-list` & `chat-details`) | 2026-12-06 | 2026-12-06 | Done | `whatsapp.service.ts`, `chat-activity.service.ts` |
 | 22 | Authenticated Media Serving (`MediaController` `GET /nbapi/media/:activityId/:fileName`, `verifyBearerOrQueryToken`, RBAC + path-traversal guard, audio `Range` streaming, Swagger & specs) | 2026-12-06 | 2026-12-06 | Done | `spec/authenticated-media-serving/` |
+| 23 | Auto-Escalate Inbound Media in AI Mode (inbound `image` & `audio` in AI mode switch session to `HUMAN_ACTIVE`, trigger agent alerts, and skip ChatBot API; unit specs) | 2026-12-07 | 2026-12-07 | Done | `chat-activity.service.ts`, `chat-activity.service.spec.ts` |

@@ -1,7 +1,7 @@
 # Task List: Message Read & Delivery Status Tracking
 
 ## Plan A: Agent Read/Unread Tracking
-- [ ] Run SQL migration to add `Is_Read`, `Read_At`, and `Read_By` columns to `dbo.Chats`
+- [x] Run SQL migration to add `Is_Read`, `Read_At`, and `Read_By` columns to `dbo.Chats`
 - [x] Add `Is_Read`, `Read_At`, and `Read_By` fields to `ChatModel` in `src/models/chat.model.ts`
 - [x] Set `Is_Read: false` on inbound customer messages in `ChatActivityService.processWhatsAppTextMessage`
 - [x] Set `Is_Read: true` and `Read_At` on outbound bot/agent messages in `ChatActivityService` and `WhatsAppService`
@@ -14,7 +14,7 @@
 - [x] Add unit tests for `markMessagesAsRead`
 
 ## Plan B: Customer Read Receipts (Outbound)
-- [ ] Run SQL migration to add `Delivery_Status`, `Delivered_At` (and `Read_At` if not added in Plan A) to `dbo.Chats`
+- [x] Run SQL migration to add `Delivery_Status`, `Delivered_At` (and `Read_At` if not added in Plan A) to `dbo.Chats`
 - [x] Add `Delivery_Status` and `Delivered_At` fields to `ChatModel` in `src/models/chat.model.ts`
 - [x] Set `Delivery_Status: 'sent'` when persisting outbound messages in `ChatActivityService` and `WhatsAppService`
 - [x] Add `ExtractedWhatsAppStatus` and `iterMessageStatuses` in `src/modules/chat-activity/whatsapp-webhook.util.ts`

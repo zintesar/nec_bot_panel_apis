@@ -1,7 +1,7 @@
 # Task List: Receive Audio & Images from WhatsApp Webhook API
 
 ## 1. Database & Model
-- [ ] Run SQL migration to add `Media_Id`, `Media_Url`, `Media_Mime_Type`, `Media_Sha256`, `Media_Size`, and `Is_Voice` columns to `dbo.Chats`
+- [x] Run SQL migration to add `Media_Id`, `Media_Url`, `Media_Mime_Type`, `Media_Sha256`, `Media_Size`, and `Is_Voice` columns to `dbo.Chats`
 - [x] Add `Media_Id`, `Media_Url`, `Media_Mime_Type`, `Media_Sha256`, `Media_Size`, and `Is_Voice` fields to `ChatModel` in `src/models/chat.model.ts`
 
 ## 2. Webhook Payload Parsing

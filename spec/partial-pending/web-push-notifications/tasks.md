@@ -16,6 +16,6 @@
 - [ ] Implement `public/sw.js` and `PushManager.subscribe` hook/UI in the React.js frontend repository
 
 ## Deployment & Verification
-- [ ] Ensure `dbo.Push_Subscriptions` table migration and production `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` env vars are provisioned in target environments
+- [x] Ensure `dbo.Push_Subscriptions` table migration and production `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` env vars are provisioned in target environments
 - [x] Add unit tests in `src/modules/web-push/web-push.service.spec.ts` and `web-push.controller.spec.ts`
 - [x] Run `npm run build` and `jest` tests for `web-push` and `chat-activity`
