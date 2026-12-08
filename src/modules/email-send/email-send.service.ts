@@ -38,13 +38,31 @@ export class EmailSendService implements OnModuleInit {
   }
 
   private initTransporter() {
-    this.transporter = nodemailer.createTransport({
-      service: "gmail",
-      auth: {
-        user: "intesarz690@gmail.com",
-        pass: "ymbeshcxgaulmwuk", // The 16-character App Password
-      },
-    });
+    const host = process.env.SMTP_HOST?.trim();
+    const port = Number(process.env.SMTP_PORT || 587);
+    const secure = process.env.SMTP_SECURE === 'true';
+    const user = process.env.SMTP_USER?.trim();
+    const pass = process.env.SMTP_PASS;
+
+    if (!user || !pass) {
+      winstonLog.warn(
+        'SMTP_USER or SMTP_PASS is not configured; outbound email delivery may fail',
+      );
+    }
+
+    const auth = user && pass ? { user, pass } : undefined;
+
+    this.transporter = host
+      ? nodemailer.createTransport({
+          host,
+          port,
+          secure,
+          auth,
+        })
+      : nodemailer.createTransport({
+          service: 'gmail',
+          auth,
+        });
   }
 
   /**
@@ -61,7 +79,9 @@ export class EmailSendService implements OnModuleInit {
       subject,
       text,
       html,
-      from = process.env.ALERT_EMAIL_FROM || '"NEC Support" <intesarz690@gmail.com>',
+      from = process.env.ALERT_EMAIL_FROM ||
+        process.env.SMTP_USER ||
+        '"NEC Support" <noreply@nec-bot.local>',
       ...rest
     } = options;
 

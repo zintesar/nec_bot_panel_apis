@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
@@ -30,6 +31,7 @@ import { EmailSendService } from '../email-send/email-send.service';
 import { WebPushService } from '../web-push/web-push.service';
 import { ChatStreamService } from '../chat-stream/chat-stream.service';
 import { ChatSessionService } from '../chat-session/chat-session.service';
+import { R2StorageService } from '../storage/r2-storage.service';
 
 @Injectable()
 export class WhatsAppService {
@@ -46,6 +48,7 @@ export class WhatsAppService {
     private readonly webPushService: WebPushService,
     private readonly chatStreamService: ChatStreamService,
     private readonly chatSessionService: ChatSessionService,
+    @Optional() private readonly r2StorageService?: R2StorageService,
   ) {
     if (axios?.defaults && !axios.defaults.httpsAgent) {
       axios.defaults.httpsAgent = new https.Agent({ keepAlive: true });
@@ -498,6 +501,24 @@ export class WhatsAppService {
 
     await fs.promises.mkdir(targetDir, { recursive: true });
     await fs.promises.writeFile(filePath, buffer);
+
+    if (
+      this.r2StorageService?.isEnabled() &&
+      this.r2StorageService.shouldUploadMimeType(mimeType)
+    ) {
+      try {
+        await this.r2StorageService.uploadBuffer(
+          fileSlug,
+          buffer,
+          mimeType || 'application/octet-stream',
+        );
+        winstonLog.info(`Uploaded WhatsApp media [${fileSlug}] to Cloudflare R2`);
+      } catch (r2Err: any) {
+        winstonLog.error(
+          `Failed to upload WhatsApp media [${fileSlug}] to Cloudflare R2: ${r2Err?.message || r2Err}`,
+        );
+      }
+    }
 
     const mediaBaseUrl = minioBaseUrl || null;
     const mediaUrl = mediaBaseUrl ? `${mediaBaseUrl}/${fileSlug}` : null;

@@ -1096,6 +1096,122 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         }),
       );
     });
+
+    it('should escalate to HUMAN_ACTIVE and skip ChatBot API on inbound image in AI mode', async () => {
+      const whatsAppSvc = service['whatsAppService'];
+      jest.spyOn(whatsAppSvc, 'downloadMedia').mockResolvedValueOnce({
+        filePath: '/tmp/act-ai-img/wamid-ai-img.jpg',
+        fileSlug: 'act-ai-img/wamid-ai-img.jpg',
+        relativeKey: 'act-ai-img/wamid-ai-img.jpg',
+        mediaBaseUrl: null,
+        mediaUrl: null,
+        mimeType: 'image/jpeg',
+        sha256: 'abc',
+        size: 512,
+      });
+      const escalateSpy = jest
+        .spyOn(whatsAppSvc, 'escalateToHumanAgents')
+        .mockResolvedValueOnce(undefined);
+      const botSpy = jest.spyOn(service as any, 'callBotApi');
+
+      mockCustomerRepo.findOne.mockResolvedValueOnce({
+        Id: 'cust-ai-img',
+        Name: 'Charlie',
+        Phone_Number: '8801733333333',
+        WhatsApp_Id: 8801733333333,
+      });
+      const aiActivity = {
+        Activity_Id: 'act-ai-img',
+        Customer_Id: 'cust-ai-img',
+        Status: 2, // AI_ACTIVE
+      };
+      mockChatActivityRepo.findOne.mockResolvedValueOnce(aiActivity);
+      mockChatRepo.create.mockResolvedValueOnce({
+        Id: 'chat-ai-img',
+        Activity_Id: 'act-ai-img',
+        Type: 'image',
+        Media_Url: 'act-ai-img/wamid-ai-img.jpg',
+      });
+
+      const res = await service.processWhatsAppMessage({
+        sender: '8801733333333',
+        body: '',
+        messageId: 'wamid-ai-img',
+        timestamp: '1700000300',
+        type: 'image',
+        media: { id: 'media-ai-img', mimeType: 'image/jpeg' },
+      });
+
+      expect(escalateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          chatActivity: aiActivity,
+          customerName: 'Charlie',
+          customerPhone: '8801733333333',
+          activityId: 'act-ai-img',
+          customerMessage: '[Customer sent an image]',
+        }),
+      );
+      expect(botSpy).not.toHaveBeenCalled();
+      expect(res.incomingChat.Id).toBe('chat-ai-img');
+    });
+
+    it('should escalate to HUMAN_ACTIVE and skip ChatBot API on inbound audio in AI mode', async () => {
+      const whatsAppSvc = service['whatsAppService'];
+      jest.spyOn(whatsAppSvc, 'downloadMedia').mockResolvedValueOnce({
+        filePath: '/tmp/act-ai-aud/wamid-ai-aud.ogg',
+        fileSlug: 'act-ai-aud/wamid-ai-aud.ogg',
+        relativeKey: 'act-ai-aud/wamid-ai-aud.ogg',
+        mediaBaseUrl: null,
+        mediaUrl: null,
+        mimeType: 'audio/ogg',
+        sha256: 'def',
+        size: 1024,
+      });
+      const escalateSpy = jest
+        .spyOn(whatsAppSvc, 'escalateToHumanAgents')
+        .mockResolvedValueOnce(undefined);
+      const botSpy = jest.spyOn(service as any, 'callBotApi');
+
+      mockCustomerRepo.findOne.mockResolvedValueOnce({
+        Id: 'cust-ai-aud',
+        Name: 'Dana',
+        Phone_Number: '8801744444444',
+        WhatsApp_Id: 8801744444444,
+      });
+      const aiActivity = {
+        Activity_Id: 'act-ai-aud',
+        Customer_Id: 'cust-ai-aud',
+        Status: 2, // AI_ACTIVE
+      };
+      mockChatActivityRepo.findOne.mockResolvedValueOnce(aiActivity);
+      mockChatRepo.create.mockResolvedValueOnce({
+        Id: 'chat-ai-aud',
+        Activity_Id: 'act-ai-aud',
+        Type: 'audio',
+        Media_Url: 'act-ai-aud/wamid-ai-aud.ogg',
+      });
+
+      const res = await service.processWhatsAppMessage({
+        sender: '8801744444444',
+        body: '',
+        messageId: 'wamid-ai-aud',
+        timestamp: '1700000400',
+        type: 'audio',
+        media: { id: 'media-ai-aud', mimeType: 'audio/ogg', isVoice: true },
+      });
+
+      expect(escalateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          chatActivity: aiActivity,
+          customerName: 'Dana',
+          customerPhone: '8801744444444',
+          activityId: 'act-ai-aud',
+          customerMessage: '[Customer sent a voice message]',
+        }),
+      );
+      expect(botSpy).not.toHaveBeenCalled();
+      expect(res.incomingChat.Id).toBe('chat-ai-aud');
+    });
   });
 
   describe('getMediaFilePath (Authenticated Media Serving)', () => {
@@ -1153,6 +1269,56 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
           user_type: 'admin',
         }),
       ).rejects.toThrow(NotFoundException);
+    });
+
+    it('should expand Media_Url slug to full media link in getChatList and getChatDetails', async () => {
+      process.env.MEDIA_BASE_URL = 'http://localhost:5001/nbapi/media';
+
+      mockChatActivityRepo.findAll = jest.fn().mockResolvedValueOnce([
+        {
+          Activity_Id: 'act-link-1',
+          Status: 3,
+          toJSON: () => ({ Activity_Id: 'act-link-1', Status: 3 }),
+        },
+      ]);
+      mockChatActivityRepo.count = jest.fn().mockResolvedValueOnce(1);
+      mockChatRepo.findAll = jest.fn().mockResolvedValueOnce([
+        {
+          Id: 'c1',
+          Activity_Id: 'act-link-1',
+          Type: 'image',
+          Media_Url: 'act-link-1/wamid.1.jpg',
+        },
+      ]);
+
+      const listRes = await service.getChatList(1, 10, 'human_active');
+      expect(listRes.data[0].last_chat.Media_Url).toBe(
+        'http://localhost:5001/nbapi/media/act-link-1/wamid.1.jpg',
+      );
+
+      mockChatActivityRepo.findOne.mockResolvedValueOnce({
+        Activity_Id: 'act-link-1',
+        Status: 3,
+        toJSON: () => ({
+          Activity_Id: 'act-link-1',
+          Status: 3,
+          chats: [
+            {
+              Id: 'c1',
+              Type: 'audio',
+              Media_Url: 'act-link-1/wamid.2.ogg',
+            },
+          ],
+        }),
+      });
+
+      const detailsRes = await service.getChatDetails('act-link-1', {
+        id: 'admin-1',
+        user_type: 'admin',
+      });
+      expect(detailsRes.data.chats[0].Media_Url).toBe(
+        'http://localhost:5001/nbapi/media/act-link-1/wamid.2.ogg',
+      );
     });
   });
 });

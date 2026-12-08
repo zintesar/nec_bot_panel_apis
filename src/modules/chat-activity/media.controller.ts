@@ -46,7 +46,7 @@ export class MediaController {
       authHeader,
       queryToken,
     );
-    const { filePath, mimeType } =
+    const { filePath, stream, contentLength, mimeType } =
       await this.chatActivityService.getMediaFilePath(
         activityId,
         fileName,
@@ -57,6 +57,16 @@ export class MediaController {
       res.setHeader('Content-Type', mimeType);
     }
     res.setHeader('Content-Disposition', 'inline');
-    res.sendFile(filePath);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+
+    if (stream) {
+      if (typeof contentLength === 'number') {
+        res.setHeader('Content-Length', contentLength);
+      }
+      stream.pipe(res);
+      return;
+    }
+
+    res.sendFile(filePath!);
   }
 }

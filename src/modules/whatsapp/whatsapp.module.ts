@@ -15,6 +15,7 @@ import { EmailSendModule } from '../email-send/email-send.module';
 import { WebPushModule } from '../web-push/web-push.module';
 import { ChatStreamModule } from '../chat-stream/chat-stream.module';
 import { ChatSessionModule } from '../chat-session/chat-session.module';
+import { R2StorageModule } from '../storage/r2-storage.module';
 import { WhatsAppService } from './whatsapp.service';
 
 @Module({
@@ -23,6 +24,7 @@ import { WhatsAppService } from './whatsapp.service';
     WebPushModule,
     ChatStreamModule,
     ChatSessionModule,
+    R2StorageModule,
   ],
   providers: [
     WhatsAppService,

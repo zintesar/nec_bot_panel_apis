@@ -10,6 +10,7 @@ import { AuthModule } from '../auth/auth.module';
 import { ChatStreamModule } from '../chat-stream/chat-stream.module';
 import { ChatSessionModule } from '../chat-session/chat-session.module';
 import { WhatsAppModule } from '../whatsapp/whatsapp.module';
+import { R2StorageModule } from '../storage/r2-storage.module';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { WhatsAppModule } from '../whatsapp/whatsapp.module';
     ChatStreamModule,
     ChatSessionModule,
     WhatsAppModule,
+    R2StorageModule,
   ],
   controllers: [ChatActivityController, MediaController],
   providers: [ChatActivityService, ChatBotService, ...chatActivityProviders],

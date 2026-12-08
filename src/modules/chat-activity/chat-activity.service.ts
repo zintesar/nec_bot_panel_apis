@@ -14,6 +14,7 @@ import {
 import {
     Injectable,
     Inject,
+    Optional,
     MessageEvent,
     BadRequestException,
     NotFoundException,
@@ -45,6 +46,8 @@ import { WebPushService } from '../web-push/web-push.service';
 import { ChatStreamService } from '../chat-stream/chat-stream.service';
 import { ChatSessionService } from '../chat-session/chat-session.service';
 import { WhatsAppService } from '../whatsapp/whatsapp.service';
+import { R2StorageService } from '../storage/r2-storage.service';
+import { Readable } from 'stream';
 
 @Injectable()
 export class ChatActivityService {
@@ -58,6 +61,7 @@ export class ChatActivityService {
         private readonly chatStreamService: ChatStreamService,
         private readonly chatSessionService: ChatSessionService,
         private readonly whatsAppService: WhatsAppService,
+        @Optional() private readonly r2StorageService?: R2StorageService,
     ) { }
 
     /**
@@ -179,7 +183,7 @@ export class ChatActivityService {
 
             if (msg.isEcho) {
                 const chat = await this.chatRepository.create(chatEntry);
-                this.emitChatEvent(chatEntry.Activity_Id, 'new_message', chat);
+                this.emitChatEvent(chatEntry.Activity_Id, 'new_message', this.formatChatWithMediaUrl(chat));
                 winstonLog.info(`Skipping bot trigger for outgoing echo message: ${msg.messageId}`);
                 return { incomingChat: chat };
             }
@@ -220,9 +224,36 @@ export class ChatActivityService {
                 chatActivity.Status === ChatActivityStatus.RESOLVED
             ) {
                 const chat = await this.chatRepository.create(chatEntry);
-                this.emitChatEvent(chatEntry.Activity_Id, 'new_message', chat);
+                this.emitChatEvent(chatEntry.Activity_Id, 'new_message', this.formatChatWithMediaUrl(chat));
                 winstonLog.info(
                     `Skipping ChatBot API for message [${msg.messageId}] because session [${resolvedActivityId}] is in status [${chatActivity.Status}]`,
+                );
+                return { incomingChat: chat };
+            }
+
+            // Escalate inbound image/audio messages in AI mode directly to human agent mode
+            if (msg.type === 'image' || msg.type === 'audio') {
+                const mediaSummary =
+                    msg.body ||
+                    (msg.type === 'image'
+                        ? '[Customer sent an image]'
+                        : msg.media?.isVoice
+                            ? '[Customer sent a voice message]'
+                            : '[Customer sent an audio message]');
+
+                const [chat] = await Promise.all([
+                    this.chatRepository.create(chatEntry),
+                    this.whatsAppService.escalateToHumanAgents({
+                        chatActivity,
+                        customerName: customer.Name,
+                        customerPhone,
+                        activityId: resolvedActivityId,
+                        customerMessage: mediaSummary,
+                    }),
+                ]);
+                this.emitChatEvent(chatEntry.Activity_Id, 'new_message', this.formatChatWithMediaUrl(chat));
+                winstonLog.info(
+                    `Escalated session [${resolvedActivityId}] to HUMAN_ACTIVE for inbound ${msg.type} message [${msg.messageId}]`,
                 );
                 return { incomingChat: chat };
             }
@@ -259,7 +290,7 @@ export class ChatActivityService {
                 }),
             ]);
             winstonLog.info(`Saved WhatsApp incoming chat entry: ${msg.messageId}`);
-            this.emitChatEvent(chatEntry.Activity_Id, 'new_message', chat);
+            this.emitChatEvent(chatEntry.Activity_Id, 'new_message', this.formatChatWithMediaUrl(chat));
 
             // Extract the 'answer' text returned by chatbot
             const botAnswer = botResponse?.answer || botResponse?.data?.answer || (typeof botResponse === 'string' ? botResponse : null);
@@ -446,6 +477,19 @@ export class ChatActivityService {
         return raw || '/nbapi/media';
     }
 
+    private formatChatWithMediaUrl(chat: any): any {
+        if (!chat) return chat;
+        const plain = typeof chat.toJSON === 'function' ? chat.toJSON() : { ...chat };
+        if (
+            plain.Media_Url &&
+            !/^https?:\/\//i.test(plain.Media_Url) &&
+            !plain.Media_Url.startsWith('/')
+        ) {
+            plain.Media_Url = `${this.getMediaBaseUrl()}/${plain.Media_Url.replace(/^\/+/, '')}`;
+        }
+        return plain;
+    }
+
     async getChatList(page: number, limit: number, status?: string): Promise<any> {
         // Step 1: Map status criteria to numeric codes (0=WAITING, 1=RESOLVED, 2=AI ACTIVE, 3=HUMAN ACTIVE)
         let statusFilter: any;
@@ -536,7 +580,7 @@ export class ChatActivityService {
                 const lastChat = lastChatMap.get(act.Activity_Id) || null;
                 return {
                     ...json,
-                    last_chat: lastChat,
+                    last_chat: this.formatChatWithMediaUrl(lastChat),
                     unread_count: unreadCountMap.get(act.Activity_Id) || 0,
                     // chats: lastChat ? [lastChat] : [],
                 };
@@ -616,12 +660,22 @@ export class ChatActivityService {
             const userRole = (currentUser?.User_Type || currentUser?.user_type || '').toLowerCase();
             const currentUserId = currentUser?.id || currentUser?.Id || currentUser?.user_id;
 
+            const formattedActivity =
+                typeof chatActivity.toJSON === 'function'
+                    ? chatActivity.toJSON()
+                    : { ...(chatActivity as any) };
+            if (Array.isArray(formattedActivity.chats)) {
+                formattedActivity.chats = formattedActivity.chats.map((c: any) =>
+                    this.formatChatWithMediaUrl(c),
+                );
+            }
+
             // Admin role has unrestricted access to all chat transcripts
             if (userRole === 'admin') {
                 return {
                     success: true,
                     media_base_url: this.getMediaBaseUrl(),
-                    data: chatActivity,
+                    data: formattedActivity,
                 };
             }
 
@@ -639,7 +693,7 @@ export class ChatActivityService {
                 return {
                     success: true,
                     media_base_url: this.getMediaBaseUrl(),
-                    data: chatActivity,
+                    data: formattedActivity,
                 };
             }
 
@@ -969,7 +1023,12 @@ export class ChatActivityService {
         activityId: string,
         fileName: string,
         currentUser: any,
-    ): Promise<{ filePath: string; mimeType: string | null }> {
+    ): Promise<{
+        filePath?: string;
+        stream?: Readable;
+        contentLength?: number;
+        mimeType: string | null;
+    }> {
         if (!activityId || !fileName) {
             throw new BadRequestException('Activity ID and file name are required');
         }
@@ -994,28 +1053,40 @@ export class ChatActivityService {
         );
         const safeActivityId = activityId.replace(/[^a-zA-Z0-9._-]/g, '_');
         const safeFileName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const relativeKey = `${safeActivityId}/${safeFileName}`;
         const resolvedPath = path.resolve(mediaRoot, safeActivityId, safeFileName);
 
         if (!resolvedPath.startsWith(mediaRoot + path.sep)) {
             throw new BadRequestException('Invalid media path');
         }
 
-        try {
-            await fs.promises.access(resolvedPath, fs.constants.R_OK);
-        } catch {
-            throw new NotFoundException('Media file not found');
-        }
-
         const chat = await this.chatRepository.findOne({
             where: {
                 Activity_Id: activityId,
-                Media_Url: `${safeActivityId}/${safeFileName}`,
+                Media_Url: relativeKey,
             },
         });
 
-        return {
-            filePath: resolvedPath,
-            mimeType: chat?.Media_Mime_Type || null,
-        };
+        try {
+            await fs.promises.access(resolvedPath, fs.constants.R_OK);
+            return {
+                filePath: resolvedPath,
+                mimeType: chat?.Media_Mime_Type || null,
+            };
+        } catch {
+            if (this.r2StorageService?.isEnabled()) {
+                try {
+                    const r2Object = await this.r2StorageService.getObject(relativeKey);
+                    return {
+                        stream: r2Object.stream,
+                        contentLength: r2Object.contentLength,
+                        mimeType: chat?.Media_Mime_Type || r2Object.contentType || null,
+                    };
+                } catch {
+                    throw new NotFoundException('Media file not found');
+                }
+            }
+            throw new NotFoundException('Media file not found');
+        }
     }
 }
