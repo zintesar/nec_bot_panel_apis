@@ -45,6 +45,7 @@ async function bootstrap() {
   app.enableCors({
     origin: true, // Or fill in the specific frontend domain, e.g., 'http://localhost:5173'
     credentials: true,
+    exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length'],
   });
 
   // handle all user input validation globally

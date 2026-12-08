@@ -1019,6 +1019,26 @@ export class ChatActivityService {
      * Resolves and authorizes an inbound WhatsApp media file for streaming.
      * Enforces chat-level RBAC via `getChatDetails` and guards against path traversal.
      */
+    private resolveMediaMimeType(
+        dbMimeType: string | null | undefined,
+        fileName: string,
+    ): string | null {
+        if (dbMimeType && dbMimeType.trim()) {
+            return dbMimeType.split(';')[0].trim();
+        }
+        const ext = path.extname(fileName || '').toLowerCase();
+        const audioMimeMap: Record<string, string> = {
+            '.ogg': 'audio/ogg',
+            '.opus': 'audio/opus',
+            '.mp3': 'audio/mpeg',
+            '.m4a': 'audio/mp4',
+            '.aac': 'audio/aac',
+            '.amr': 'audio/amr',
+            '.wav': 'audio/wav',
+        };
+        return audioMimeMap[ext] || null;
+    }
+
     async getMediaFilePath(
         activityId: string,
         fileName: string,
@@ -1071,7 +1091,7 @@ export class ChatActivityService {
             await fs.promises.access(resolvedPath, fs.constants.R_OK);
             return {
                 filePath: resolvedPath,
-                mimeType: chat?.Media_Mime_Type || null,
+                mimeType: this.resolveMediaMimeType(chat?.Media_Mime_Type, safeFileName),
             };
         } catch {
             if (this.r2StorageService?.isEnabled()) {
@@ -1080,7 +1100,10 @@ export class ChatActivityService {
                     return {
                         stream: r2Object.stream,
                         contentLength: r2Object.contentLength,
-                        mimeType: chat?.Media_Mime_Type || r2Object.contentType || null,
+                        mimeType: this.resolveMediaMimeType(
+                            chat?.Media_Mime_Type || r2Object.contentType,
+                            safeFileName,
+                        ),
                     };
                 } catch {
                     throw new NotFoundException('Media file not found');

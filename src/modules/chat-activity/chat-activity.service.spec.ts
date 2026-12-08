@@ -1320,5 +1320,81 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
         'http://localhost:5001/nbapi/media/act-link-1/wamid.2.ogg',
       );
     });
+
+    it('should return audio preview metadata in getChatList and fallback MIME types in getMediaFilePath', async () => {
+      process.env.MEDIA_BASE_URL = 'http://localhost:5001/nbapi/media';
+
+      mockChatActivityRepo.findAll = jest.fn().mockResolvedValueOnce([
+        {
+          Activity_Id: 'act-audio-1',
+          Status: 3,
+          toJSON: () => ({ Activity_Id: 'act-audio-1', Status: 3 }),
+        },
+      ]);
+      mockChatActivityRepo.count = jest.fn().mockResolvedValueOnce(1);
+      mockChatRepo.findAll = jest.fn().mockResolvedValueOnce([
+        {
+          Id: 'c-aud-1',
+          Activity_Id: 'act-audio-1',
+          Type: 'audio',
+          Media_Url: 'act-audio-1/voice.ogg',
+          Media_Mime_Type: 'audio/ogg; codecs=opus',
+          Is_Voice: true,
+        },
+      ]);
+
+      const listRes = await service.getChatList(1, 10, 'human_active');
+      expect(listRes.data[0].last_chat).toEqual(
+        expect.objectContaining({
+          Type: 'audio',
+          Is_Voice: true,
+          Media_Mime_Type: 'audio/ogg; codecs=opus',
+          Media_Url: 'http://localhost:5001/nbapi/media/act-audio-1/voice.ogg',
+        }),
+      );
+
+      const fs = require('fs');
+      const os = require('os');
+      const path = require('path');
+      const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'nec-audio-mime-'));
+      process.env.WHATSAPP_MEDIA_DIR = tempRoot;
+
+      const actDir = path.join(tempRoot, 'act-audio-1');
+      await fs.promises.mkdir(actDir, { recursive: true });
+      const oggPath = path.join(actDir, 'voice.ogg');
+      const mp3Path = path.join(actDir, 'clip.mp3');
+      await fs.promises.writeFile(oggPath, Buffer.from('ogg'));
+      await fs.promises.writeFile(mp3Path, Buffer.from('mp3'));
+
+      // 1. Null Media_Mime_Type falls back by extension (.ogg -> audio/ogg)
+      mockChatActivityRepo.findOne.mockResolvedValueOnce({
+        Activity_Id: 'act-audio-1',
+        Status: 3,
+      });
+      mockChatRepo.findOne.mockResolvedValueOnce({
+        Media_Mime_Type: null,
+      });
+      const oggRes = await service.getMediaFilePath('act-audio-1', 'voice.ogg', {
+        id: 'admin-1',
+        user_type: 'admin',
+      });
+      expect(oggRes).toEqual({ filePath: oggPath, mimeType: 'audio/ogg' });
+
+      // 2. Codec parameter is stripped from Media_Mime_Type
+      mockChatActivityRepo.findOne.mockResolvedValueOnce({
+        Activity_Id: 'act-audio-1',
+        Status: 3,
+      });
+      mockChatRepo.findOne.mockResolvedValueOnce({
+        Media_Mime_Type: 'audio/mpeg; codecs=mp3',
+      });
+      const mp3Res = await service.getMediaFilePath('act-audio-1', 'clip.mp3', {
+        id: 'admin-1',
+        user_type: 'admin',
+      });
+      expect(mp3Res).toEqual({ filePath: mp3Path, mimeType: 'audio/mpeg' });
+
+      await fs.promises.rm(tempRoot, { recursive: true, force: true });
+    });
   });
 });
