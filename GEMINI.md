@@ -29,4 +29,4 @@ NestJS 10 (`>=24.0.0` Node, TypeScript) backend for WhatsApp Cloud API customer 
 - **Web Push (`src/modules/web-push/`)**: VAPID subscriptions in `Push_Subscriptions`; auto-deactivates 404/410 endpoints.
 
 ## Commands
-- `npm run start:dev` | `npm run build` | `npm test` | `npm run test:e2e` | `npm run lint`
+- `pnpm run start:dev` | `pnpm run build` | `pnpm test` | `pnpm run test:e2e` | `pnpm run lint`

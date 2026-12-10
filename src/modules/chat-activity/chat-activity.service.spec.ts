@@ -702,6 +702,97 @@ describe('ChatActivityService - sendWhatsAppTextMessage', () => {
       expect(mockEmailSendService.sendAgentHandoffAlert).not.toHaveBeenCalled();
       expect(result.sentWhatsAppMessage).toBeDefined();
     });
+
+    it('should retry ChatBot API 3 times on failure and hand over to agents with notifications if all attempts fail', async () => {
+      mockCustomerRepo.findOne.mockResolvedValueOnce(mockCustomer);
+
+      const mockChatActivity = {
+        Activity_Id: 'act-uuid-bot-fail',
+        Customer_Id: 'cust-uuid-1',
+        Status: 2,
+        Started_At: new Date(),
+        Human_Takeover_At: null as any,
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockChatActivityRepo.findOne.mockResolvedValueOnce(mockChatActivity);
+      mockChatRepo.create.mockImplementation((entry) => Promise.resolve({ Id: entry.Id || 'chat-id', ...entry }));
+
+      mockChatBotService.callBotApi
+        .mockRejectedValueOnce(new Error('Bot API timeout 1'))
+        .mockResolvedValueOnce(new Error('Bot API 502 Bad Gateway'))
+        .mockRejectedValueOnce(new Error('Bot API timeout 3'));
+
+      mockUserRepo.findAll.mockResolvedValueOnce([
+        { Id: 'agent-1', Name: 'Support Agent 1', Email: 'agent1@nec.com' },
+      ]);
+
+      const sendWhatsAppSpy = jest.spyOn(service, 'sendWhatsAppTextMessage');
+
+      await service.processWhatsAppTextMessage(mockMessage as any);
+
+      expect(mockChatBotService.callBotApi).toHaveBeenCalledTimes(3);
+      expect(sendWhatsAppSpy).not.toHaveBeenCalled();
+
+      expect(mockChatActivity.Status).toBe(3);
+      expect(mockChatActivity.Human_Takeover_At).toBeInstanceOf(Date);
+      expect(mockChatActivity.save).toHaveBeenCalled();
+
+      expect(mockEmailSendService.sendAgentHandoffAlert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipients: ['agent1@nec.com'],
+          activityId: 'act-uuid-bot-fail',
+          customerMessage: expect.stringContaining('ChatBot API failed after 3 retry attempts'),
+        }),
+      );
+
+      expect(mockWebPushService.sendPushNotificationToAgents).toHaveBeenCalledWith(
+        ['agent-1'],
+        expect.objectContaining({
+          title: expect.stringContaining('Human Support Requested'),
+          data: expect.objectContaining({
+            activityId: 'act-uuid-bot-fail',
+          }),
+        }),
+      );
+    });
+
+    it('should succeed if ChatBot API retry succeeds on attempt 2 without escalating to agents', async () => {
+      mockCustomerRepo.findOne.mockResolvedValueOnce(mockCustomer);
+
+      const mockChatActivity = {
+        Activity_Id: 'act-uuid-bot-retry-ok',
+        Customer_Id: 'cust-uuid-1',
+        Status: 2,
+        Started_At: new Date(),
+        Human_Takeover_At: null as any,
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockChatActivityRepo.findOne.mockResolvedValueOnce(mockChatActivity);
+      mockChatRepo.create.mockImplementation((entry) => Promise.resolve({ Id: entry.Id || 'chat-id', ...entry }));
+
+      mockChatBotService.callBotApi
+        .mockRejectedValueOnce(new Error('Temporary bot glitch'))
+        .mockResolvedValueOnce({
+          success: true,
+          answer: 'Recovered bot answer',
+          human_support: false,
+        });
+
+      const sendWhatsAppSpy = jest
+        .spyOn(service, 'sendWhatsAppTextMessage')
+        .mockResolvedValueOnce({
+          success: true,
+          data: { messageId: 'meta-msg-bot-retry-ok' },
+        } as any);
+
+      const result = await service.processWhatsAppTextMessage(mockMessage as any);
+
+      expect(mockChatBotService.callBotApi).toHaveBeenCalledTimes(2);
+      expect(sendWhatsAppSpy).toHaveBeenCalledTimes(1);
+      expect(mockChatActivity.Status).toBe(2);
+      expect(mockEmailSendService.sendAgentHandoffAlert).not.toHaveBeenCalled();
+      expect(result.sentWhatsAppMessage).toBeDefined();
+    });
   });
 
   describe('Redis customer & session cache', () => {

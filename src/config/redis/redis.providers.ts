@@ -7,6 +7,13 @@ const REDIS_USERNAME = process.env.REDIS_USERNAME;
 const REDIS_PASS = process.env.REDIS_PASS;
 
 const createRedisClient = async () => {
+  const isRedisEnabled =
+    (process.env.REDIS_ENABLED ?? 'true').trim().toLowerCase() === 'true';
+  if (!isRedisEnabled) {
+    console.info('Redis is disabled (REDIS_ENABLED=false). Skipping Redis connection.');
+    return null;
+  }
+
   let client = null;
 
   if (REDIS_USERNAME && REDIS_PASS) {

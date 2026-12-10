@@ -1,32 +1,32 @@
 FROM node:24 AS development
 
+RUN corepack enable
+
 # Create app directory
 WORKDIR /nestjs_core
 
-COPY package*.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 
-RUN npm install glob rimraf
-
-RUN npm install
-
-#RUN npm install --only=development
+RUN pnpm install --frozen-lockfile
 
 COPY . .
 
-RUN npm run build
+RUN pnpm run build
 
-FROM node:24 as production
+FROM node:24 AS production
 
 ARG NODE_ENV=production
 ENV NODE_ENV=${NODE_ENV}
 
+RUN corepack enable
+
 WORKDIR /nestjs_core
 
-COPY package*.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 
-RUN npm install
+RUN pnpm install --frozen-lockfile
 
-#RUN npm install --only=production
+# RUN pnpm install --frozen-lockfile --prod
 
 COPY .env ./
 COPY ssl ./ssl

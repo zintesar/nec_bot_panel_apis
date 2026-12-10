@@ -239,16 +239,16 @@ All HTTP routes are prefixed with `/nbapi` (set in `src/main.ts`). Swagger is mo
 ## 8. Build, Test & Deployment Commands
 
 ```bash
-npm run start:dev       # Watch mode development server
-npm run build           # Clean dist/ and compile NestJS app
-npm run start:prod      # Run compiled dist/main
-npm test                # Run Jest unit tests (*.spec.ts in src/)
-npm run test:watch      # Jest watch mode
-npm run test:cov        # Jest coverage report
-npm run test:e2e        # E2E tests (test/jest-e2e.json)
-npm run lint            # ESLint with --fix
-npm run format          # Prettier write
-npm run test:push-client # Run standalone push test client (test-client/server.js)
+pnpm run start:dev       # Watch mode development server
+pnpm run build           # Clean dist/ and compile NestJS app
+pnpm run start:prod      # Run compiled dist/main
+pnpm test                # Run Jest unit tests (*.spec.ts in src/)
+pnpm run test:watch      # Jest watch mode
+pnpm run test:cov        # Jest coverage report
+pnpm run test:e2e        # E2E tests (test/jest-e2e.json)
+pnpm run lint            # ESLint with --fix
+pnpm run format          # Prettier write
+pnpm run test:push-client # Run standalone push test client (test-client/server.js)
 ```
 
 **Docker**: Multi-stage `Dockerfile` (`node:24`) builds `dist/` and runs `CMD ["node", "dist/main"]` with `.env`, `ssl/`, and `locales/` copied into `/nestjs_core`.

@@ -282,12 +282,47 @@ export class ChatActivityService {
             };
 
             winstonLog.info(`Calling ChatBot API for incoming message [${msg.messageId}], session [${botPayload.session_id}]`);
+            const MAX_BOT_RETRIES = 3;
+            let lastBotError: any = null;
+
+            const callBotApiWithRetries = async (): Promise<any> => {
+                for (let attempt = 1; attempt <= MAX_BOT_RETRIES; attempt++) {
+                    try {
+                        const res = await this.callBotApi(botPayload);
+                        if (res instanceof Error) {
+                            throw res;
+                        }
+                        const hasAnswer = Boolean(
+                            res?.answer ||
+                            res?.data?.answer ||
+                            (typeof res === 'string' && res.trim().length > 0),
+                        );
+                        const hasHumanSupport = Boolean(
+                            res?.human_support === true || res?.data?.human_support === true,
+                        );
+                        if (hasAnswer || hasHumanSupport) {
+                            return res;
+                        }
+                        lastBotError = new Error('ChatBot API returned an empty response');
+                        winstonLog.warn(
+                            `Attempt ${attempt}/${MAX_BOT_RETRIES} to call ChatBot API for session [${botPayload.session_id}] returned no answer`,
+                        );
+                    } catch (botErr: any) {
+                        lastBotError = botErr;
+                        winstonLog.error(
+                            `Attempt ${attempt}/${MAX_BOT_RETRIES} to call ChatBot API for session [${botPayload.session_id}] failed: ${botErr?.message || botErr}`,
+                        );
+                    }
+                    if (attempt < MAX_BOT_RETRIES) {
+                        await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+                    }
+                }
+                return null;
+            };
+
             const [chat, botResponse] = await Promise.all([
                 this.chatRepository.create(chatEntry),
-                this.callBotApi(botPayload).catch((botErr: any) => {
-                    winstonLog.error(`Error calling ChatBot API: ${botErr?.message || botErr}`);
-                    return null;
-                }),
+                callBotApiWithRetries(),
             ]);
             winstonLog.info(`Saved WhatsApp incoming chat entry: ${msg.messageId}`);
             this.emitChatEvent(chatEntry.Activity_Id, 'new_message', this.formatChatWithMediaUrl(chat));
@@ -362,7 +397,19 @@ export class ChatActivityService {
             if (botAnswer) {
                 pendingActions.push(sendBotReplyWithRetries());
             } else if (!isHumanRequired) {
-                winstonLog.warn(`ChatBot API did not return an answer for session [${botPayload.session_id}]`);
+                winstonLog.warn(
+                    `ChatBot API failed after ${MAX_BOT_RETRIES} attempts for session [${botPayload.session_id}]. Escalating to human agents.`,
+                );
+                pendingActions.push(
+                    this.whatsAppService.escalateToHumanAgents({
+                        chatActivity,
+                        customerName: customer.Name,
+                        customerPhone,
+                        activityId: chatActivity.Activity_Id || newActivityId,
+                        customerMessage: msg.body || botMessageText,
+                        alertReason: `ChatBot API failed after ${MAX_BOT_RETRIES} retry attempts${lastBotError ? ` (Last Error: ${lastBotError?.message || lastBotError})` : ''}. Please respond to the customer manually.`,
+                    }),
+                );
             }
             if (pendingActions.length > 0) {
                 await Promise.all(pendingActions);

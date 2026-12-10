@@ -6,28 +6,45 @@ import {
 import { Kafka, Producer, ProducerRecord } from 'kafkajs';
 import { decrypt } from '@helpers/cipher';
 
-const IS_CRD_PLAIN = process.env.IS_CRD_PLAIN == 'true' ? true : false;
-const KAFKA_BROKERS = IS_CRD_PLAIN
-  ? process.env.KAFKA_BROKERS
-  : decrypt(process.env.KAFKA_BROKERS);
-
 //publish meesaage / write message in a topic..
 @Injectable()
 export class ProducerService implements OnModuleInit, OnApplicationShutdown {
+  private producer: Producer | null = null;
+
+  private isEnabled(): boolean {
+    return (process.env.KAFKA_ENABLED ?? 'true').trim().toLowerCase() === 'true';
+  }
+
+  private getProducer(): Producer {
+    if (!this.producer) {
+      const isPlain = process.env.IS_CRD_PLAIN == 'true';
+      const brokers = isPlain
+        ? process.env.KAFKA_BROKERS
+        : decrypt(process.env.KAFKA_BROKERS);
+      const kafka = new Kafka({ brokers: [brokers] });
+      this.producer = kafka.producer();
+    }
+    return this.producer;
+  }
+
   async onApplicationShutdown() {
-    await this.producer.disconnect();
+    if (this.producer) {
+      await this.producer.disconnect();
+    }
   }
+
   async onModuleInit() {
-    await this.producer.connect();
+    if (!this.isEnabled()) {
+      console.info('Kafka Producer is disabled (KAFKA_ENABLED=false).');
+      return;
+    }
+    await this.getProducer().connect();
   }
-
-  private readonly kafka = new Kafka({
-    brokers: [KAFKA_BROKERS],
-  });
-
-  private readonly producer: Producer = this.kafka.producer();
 
   async produce(record: ProducerRecord) {
-    await this.producer.send(record);
+    if (!this.isEnabled()) {
+      return;
+    }
+    await this.getProducer().send(record);
   }
 }

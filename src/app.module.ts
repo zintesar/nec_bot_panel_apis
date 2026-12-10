@@ -12,7 +12,6 @@ import { interceptorProviders } from './helpers/interceptor';
 import { EmailSendModule } from './modules/email-send/email-send.module';
 import { KafkaModule } from './config/kafka/kafka.module';
 import { AuthModule } from './modules/auth/auth.module';
-import { ApifetchModule } from './modules/apifetch/apifetch.module';
 import { UserModule } from './modules/user/user.module';
 import { UserTypeModule } from './modules/user-type/user-type.module';
 import { ChatActivityModule } from './modules/chat-activity/chat-activity.module';
@@ -28,7 +27,6 @@ import { ApiLoggerModule } from './modules/api-logger/api-logger.module';
     KafkaModule,
     EmailSendModule,
     AuthModule,
-    ApifetchModule,
     UserModule,
     UserTypeModule,
     ChatActivityModule,

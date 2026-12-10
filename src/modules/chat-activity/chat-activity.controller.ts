@@ -247,31 +247,18 @@ export class ChatActivityController {
         return await this.chatActivityService.sendWhatsAppTextMessage(sendDto, req.user);
     }
 
-    /**
-     * POST /chat-activity/v1/bot-login
-     * Authenticates with external chatbot service and returns/caches JWT token.
-     */
-    @ApiBotLoginDoc()
-    @UseGuards(skipModule)
-    @Post('v1/bot-login')
-    async botLogin(
-        @Body() body?: BotLoginDto,
-    ): Promise<any> {
-        return await this.chatActivityService.botLogin(body);
-    }
-
-    /**
-     * POST /chat-activity/v1/set-priority
-     * Sets or updates the priority level for a given chat activity UUID.
-     */
-    @ApiSetPriorityDoc()
-    @UseGuards(skipModule)
-    @Post('v1/set-priority')
-    async setPriority(
-        @Body() body: SetPriorityDto,
-    ): Promise<any> {
-        return await this.chatActivityService.setPriority(body);
-    }
+    // /**
+    //  * POST /chat-activity/v1/set-priority
+    //  * Sets or updates the priority level for a given chat activity UUID.
+    //  */
+    // @ApiSetPriorityDoc()
+    // @UseGuards(skipModule)
+    // @Post('v1/set-priority')
+    // async setPriority(
+    //     @Body() body: SetPriorityDto,
+    // ): Promise<any> {
+    //     return await this.chatActivityService.setPriority(body);
+    // }
 
     /**
      * POST /chat-activity/v1/mark-read
