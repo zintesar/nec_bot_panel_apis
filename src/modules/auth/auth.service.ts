@@ -36,7 +36,7 @@ export class AuthService {
     private readonly userOtpRepository: typeof UserOtpModel,
     private readonly emailSendService: EmailSendService,
     @Optional() @Inject(REDIS_CONNECTION) private readonly redisClient?: any,
-  ) {}
+  ) { }
 
   // ─── Helpers ──────────────────────────────────────────────────────────────
 
@@ -59,7 +59,7 @@ export class AuthService {
       throw new Error(`Invalid duration format: "${duration}"`);
     }
     return parseInt(match[1], 10) * units[match[2]];
-  }
+  } s
 
   // ─── Token Generation ──────────────────────────────────────────────────────
 
